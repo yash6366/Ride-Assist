@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+admin-dashboard/node_modules/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+backend/.env
+admin-dashboard/.env
+*.keystore
+!android/app/debug.keystore
+google-services.json
+
+# Build outputs
+dist/
+build/
+coverage/
+backend/dist/
+admin-dashboard/dist/
+
+# React Native & Android
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/app/src/main/assets/index.android.bundle
+*.apk
+*.aab
+*.hprof
+.metro-health-check*
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.claude/

@@ -1,0 +1,23 @@
+import { Router } from 'express';
+import * as subscriptionController from '../controllers/subscriptionController';
+import { requireAuth } from '../middleware/auth';
+import { couponRedemptionRateLimiter } from '../middleware/rateLimit';
+import { validateBody } from '../middleware/validate';
+import { cancelSubscriptionSchema, redeemCouponSchema } from '../models/phase2Schemas';
+
+const router = Router();
+
+router.get('/plans', subscriptionController.getPlans);
+
+router.use(requireAuth);
+router.get('/current', subscriptionController.getCurrentSubscription);
+router.get('/history', subscriptionController.getSubscriptionHistory);
+router.post('/cancel', validateBody(cancelSubscriptionSchema), subscriptionController.cancelSubscription);
+router.post(
+  '/redeem-coupon',
+  couponRedemptionRateLimiter,
+  validateBody(redeemCouponSchema),
+  subscriptionController.redeemCoupon
+);
+
+export default router;

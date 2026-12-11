@@ -1,0 +1,122 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+react {
+    autolinkLibrariesWithApp()
+}
+
+def enableProguardInReleaseBuilds = true
+def jscFlavor = 'org.webkit:android-jsc:+'
+
+def releaseStoreFile = System.getenv("RIDEASSIST_UPLOAD_STORE_FILE")
+def releaseStorePassword = System.getenv("RIDEASSIST_UPLOAD_STORE_PASSWORD")
+def releaseKeyAlias = System.getenv("RIDEASSIST_UPLOAD_KEY_ALIAS")
+def releaseKeyPassword = System.getenv("RIDEASSIST_UPLOAD_KEY_PASSWORD")
+def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+def pinnedEntitlementPublicKey = System.getenv("RIDEASSIST_ENTITLEMENT_PUBLIC_KEY") ?: ""
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace "com.rideassist.app"
+
+    defaultConfig {
+        applicationId "com.rideassist.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 3
+        versionName "1.2.0"
+        buildConfigField "String", "API_BASE_URL", "\"https://rideassist-duwl.onrender.com/api/v1\""
+        buildConfigField "String", "APP_ENV", "\"production\""
+        buildConfigField "String", "ENTITLEMENT_PUBLIC_KEY", "\"${pinnedEntitlementPublicKey}\""
+    }
+
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+            buildConfigField "String", "API_BASE_URL", "\"https://rideassist-duwl.onrender.com/api/v1\""
+            buildConfigField "String", "APP_ENV", "\"development\""
+        }
+        release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled enableProguardInReleaseBuilds
+            shrinkResources enableProguardInReleaseBuilds
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.name.toLowerCase().contains("release") }) {
+        if (!hasReleaseSigning) {
+            throw new GradleException(
+                "Release build blocked: set RIDEASSIST_UPLOAD_STORE_FILE, RIDEASSIST_UPLOAD_STORE_PASSWORD, " +
+                "RIDEASSIST_UPLOAD_KEY_ALIAS, and RIDEASSIST_UPLOAD_KEY_PASSWORD before building release APKs."
+            )
+        }
+        if (!pinnedEntitlementPublicKey?.trim()) {
+            throw new GradleException(
+                "Release build blocked: set RIDEASSIST_ENTITLEMENT_PUBLIC_KEY (Base64 SPKI ECDSA P-256 public key) before building release APKs."
+            )
+        }
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    } else {
+        implementation jscFlavor
+    }
+
+    testImplementation("junit:junit:4.13.2")
+}
