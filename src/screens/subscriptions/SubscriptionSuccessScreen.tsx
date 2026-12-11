@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
-import { Badge, Card, PrimaryButton, ScreenContainer } from '../../components/UIKit';
+import { Badge, Card, InfoBanner, PrimaryButton, ScreenContainer } from '../../components/UIKit';
+import { useAppStore } from '../../store/useAppStore';
 import { AppIcon } from '../../components/AppIcon';
 import { useTheme } from '../../context/ThemeContext';
 import { formatShortDate } from '../../utils/fareFilter';
@@ -13,6 +14,20 @@ type Props = NativeStackScreenProps<RootStackParamList, 'SubscriptionSuccess'>;
 export const SubscriptionSuccessScreen: React.FC<Props> = ({ navigation, route }) => {
   const { subscription } = route.params;
   const { palette } = useTheme();
+  const refreshSubscription = useAppStore((s) => s.refreshSubscription);
+  const [deviceEntitlement, setDeviceEntitlement] = useState(route.params.deviceEntitlement ?? 'not_applicable');
+  const [retrying, setRetrying] = useState(false);
+  const deviceFailed = deviceEntitlement === 'failed';
+
+  const retryDeviceVerification = async () => {
+    setRetrying(true);
+    try {
+      await refreshSubscription();
+      setDeviceEntitlement(useAppStore.getState().deviceEntitlement ?? 'failed');
+    } finally {
+      setRetrying(false);
+    }
+  };
   const planLabel =
     subscription.billingCycle === 'yearly'
       ? 'Yearly'
@@ -27,11 +42,22 @@ export const SubscriptionSuccessScreen: React.FC<Props> = ({ navigation, route }
           <AppIcon name="check-circle" size={44} color={palette.accentGreen} />
         </View>
         <Text style={[typography.h1, { color: palette.textPrimary, textAlign: 'center' }]}>
-          Subscription Activated Successfully!
+          {deviceFailed ? 'Subscription Activated on Your Account' : 'Subscription Activated Successfully!'}
         </Text>
         <Text style={[typography.body, { color: palette.textSecondary, textAlign: 'center' }]}>
-          Your {subscription.planName} subscription is now active and verified by RideAssist servers.
+          {deviceFailed
+            ? `Your ${subscription.planName} subscription is active on RideAssist servers, but this device has not verified it yet.`
+            : deviceEntitlement === 'verified'
+              ? `Your ${subscription.planName} subscription is active and verified on this device.`
+              : `Your ${subscription.planName} subscription is now active on RideAssist servers.`}
         </Text>
+        {deviceFailed ? (
+          <InfoBanner
+            title="Device verification failed"
+            description="Ride assistance stays locked on this phone until it verifies the signed subscription from RideAssist. Your coupon has been used and your plan is safe: retry below, or update the app if this keeps happening."
+            tone="warning"
+          />
+        ) : null}
 
         <View style={[styles.receiptBox, { backgroundColor: palette.background, borderColor: palette.border }]}>
           <View style={styles.row}>
@@ -41,6 +67,13 @@ export const SubscriptionSuccessScreen: React.FC<Props> = ({ navigation, route }
           <View style={styles.row}>
             <Text style={[typography.caption, { color: palette.textMuted }]}>Status</Text>
             <Badge label="ACTIVE" tone="success" />
+          </View>
+          <View style={styles.row}>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>This device</Text>
+            <Badge
+              label={deviceFailed ? 'NOT VERIFIED' : deviceEntitlement === 'verified' ? 'VERIFIED' : 'N/A'}
+              tone={deviceFailed ? 'warning' : deviceEntitlement === 'verified' ? 'success' : 'neutral'}
+            />
           </View>
           {subscription.startsAt ? (
             <View style={styles.row}>
@@ -58,6 +91,17 @@ export const SubscriptionSuccessScreen: React.FC<Props> = ({ navigation, route }
           </View>
         </View>
 
+        {deviceFailed ? (
+          <PrimaryButton
+            label="Retry verification"
+            variant="primary"
+            loading={retrying}
+            onPress={() => {
+              void retryDeviceVerification();
+            }}
+            style={{ width: '100%' }}
+          />
+        ) : null}
         <PrimaryButton
           label="Go to Driver Dashboard"
           variant="success"

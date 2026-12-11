@@ -377,4 +377,48 @@ class RideAssistNativeTests {
             )
         )
     }
+
+    /**
+     * Cross-platform vector: signed by the BACKEND (signEntitlementLease, Node crypto) with a throwaway
+     * P-256 key whose private half was discarded. The identical vector is asserted in
+     * backend/tests/entitlementSignature.test.ts, so canonical-format or encoding drift on either side fails.
+     */
+    @Test
+    fun backendIssuedEntitlementVectorVerifiesWithAppCode() {
+        val backendPublicKeySpkiB64 =
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEnILq4buMGOWoXjVc67kL8hsQ0JTtwJEiiJfS2JS+ukAX+jYWVuDriEqBPj5JUrWX/ndf6mcdSfRsTGRMNYiIpg=="
+        val backendSignature =
+            "MEQCIDe3wHqDM2u5WnP9xvKcLxwEON7zr6nNeQoQozrJnTlmAiA+my1v3pDpTCo6YUW7suAcvBZoVLmUpe0kbfjYItwOZA=="
+        val backendCanonical =
+            "v2|7f3c2a10-5b9e-4c1d-8e2f-0a1b2c3d4e5f|11111111-2222-4333-8444-555555555555|99999999-8888-4777-8666-555555555555|monthly_199|active|1|1796990000000|1796990000000|1799582000000|2592000|1800"
+
+        fun canonical(planCode: String = "monthly_199", hasAccess: Boolean = true, remaining: Long = 2_592_000L) =
+            RideAssistConfigStore.canonicalServerLeaseString(
+                version = 2,
+                leaseId = "7f3c2a10-5b9e-4c1d-8e2f-0a1b2c3d4e5f",
+                userId = "11111111-2222-4333-8444-555555555555",
+                subscriptionId = "99999999-8888-4777-8666-555555555555",
+                planCode = planCode,
+                status = "active",
+                hasAccess = hasAccess,
+                issuedAtMs = 1_796_990_000_000L,
+                serverNowMs = 1_796_990_000_000L,
+                expiresAtMs = 1_799_582_000_000L,
+                remainingSeconds = remaining,
+                maxOfflineGraceSeconds = 1800L
+            )
+
+        assertEquals(backendCanonical, canonical())
+        assertTrue(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(), backendSignature, backendPublicKeySpkiB64))
+
+        // Modified payloads, a corrupted signature, a wrong key and a missing key all fail closed
+        assertFalse(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(planCode = "yearly_1999"), backendSignature, backendPublicKeySpkiB64))
+        assertFalse(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(hasAccess = false), backendSignature, backendPublicKeySpkiB64))
+        assertFalse(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(remaining = 31_536_000L), backendSignature, backendPublicKeySpkiB64))
+        val corrupted = Base64.getDecoder().decode(backendSignature).also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
+        assertFalse(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(), Base64.getEncoder().encodeToString(corrupted), backendPublicKeySpkiB64))
+        val otherKey = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        assertFalse(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(), backendSignature, Base64.getEncoder().encodeToString(otherKey.public.encoded)))
+        assertFalse(RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical(), backendSignature, ""))
+    }
 }

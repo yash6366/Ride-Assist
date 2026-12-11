@@ -302,6 +302,8 @@ interface AppStoreState {
   isAuthenticated: boolean;
   user: AuthUser | null;
   subscription: UserSubscription | null;
+  /** null until the first sync after sign-in */
+  deviceEntitlement: DeviceEntitlementStatus | null;
   subscriptionPlans: SubscriptionPlan[];
   subscriptionHistory: SubscriptionHistoryItem[];
   vehicles: DriverVehicle[];
@@ -328,7 +330,7 @@ interface AppStoreState {
   }) => Promise<void>;
   refreshAll: () => Promise<void>;
   /** Redeems a 6-digit website coupon and returns the newly active subscription */
-  redeemCoupon: (couponCode: string) => Promise<UserSubscription>;
+  redeemCoupon: (couponCode: string) => Promise<RedeemCouponResult>;
   refreshSubscription: () => Promise<UserSubscription | null>;
   refreshPermissions: () => Promise<AndroidPermissionStatus>;
   loadPlans: () => Promise<void>;
@@ -393,12 +395,47 @@ interface AppStoreState {
   resetSessionLocally: () => void;
 }
 
+/**
+ * Whether THIS DEVICE accepted the backend's signed entitlement (ECDSA P-256, verified natively).
+ * Server activation and on-device verification are separate facts: a subscription can be active on the
+ * account while the device rejects the lease (e.g. the APK was built without the matching
+ * RIDEASSIST_ENTITLEMENT_PUBLIC_KEY), in which case ride assistance stays locked on this phone.
+ */
+export type DeviceEntitlementStatus = 'verified' | 'failed' | 'not_applicable';
+
+export interface RedeemCouponResult {
+  subscription: UserSubscription;
+  deviceEntitlement: DeviceEntitlementStatus;
+}
+
+async function syncDeviceEntitlement(
+  sub: UserSubscription,
+  userId: string | undefined
+): Promise<DeviceEntitlementStatus> {
+  if (!RideAssistNative.isAvailable() || !userId) return 'not_applicable';
+  if (!sub.hasAccess) {
+    await RideAssistNative.clearEntitlementLease().catch(() => undefined);
+    return 'not_applicable';
+  }
+  if (!sub.entitlement || !sub.entitlement.signature) {
+    await RideAssistNative.clearEntitlementLease().catch(() => undefined);
+    return 'failed';
+  }
+  const verified = await RideAssistNative.syncEntitlementLease(sub.entitlement, userId).catch(() => false);
+  if (!verified) {
+    await RideAssistNative.clearEntitlementLease().catch(() => undefined);
+    return 'failed';
+  }
+  return 'verified';
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrapping: true,
   onboardingCompleted: false,
   isAuthenticated: false,
   user: null,
   subscription: null,
+  deviceEntitlement: null,
   subscriptionPlans: [],
   subscriptionHistory: [],
   vehicles: [],
@@ -501,8 +538,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     try {
       const sub = await rideAssistApi.getCurrentSubscription();
-      set({ subscription: sub });
-      await RideAssistNative.syncEntitlementLease(sub.entitlement ?? null, user.id).catch(() => undefined);
+      const deviceEntitlement = await syncDeviceEntitlement(sub, user.id);
+      set({ subscription: sub, deviceEntitlement });
       return sub;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -619,24 +656,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   redeemCoupon: async (couponCode: string) => {
+    // Throws only when the SERVER rejects the code (invalid, expired, used, ...)
     await rideAssistApi.redeemCoupon(couponCode.trim());
-    // Re-read the authoritative subscription so the signed entitlement lease is the server's latest
+    // From here the code is consumed and the plan is active on the account. Re-read the authoritative
+    // subscription, then verify its signed lease on this device; a device failure is reported, not thrown,
+    // so the driver is never told "activation failed" for a subscription that is actually active.
     const sub = await rideAssistApi.getCurrentSubscription();
-    const userId = get().user?.id;
-    if (!sub.entitlement || !sub.entitlement.signature) {
-      await RideAssistNative.clearEntitlementLease().catch(() => undefined);
-      throw new Error('Subscription entitlement signature is missing. Please refresh your subscription status.');
-    }
-    if (RideAssistNative.isAvailable() && userId) {
-      const synced = await RideAssistNative.syncEntitlementLease(sub.entitlement, userId);
-      if (!synced) {
-        await RideAssistNative.clearEntitlementLease().catch(() => undefined);
-        throw new Error('Subscription entitlement verification failed. Please refresh your subscription status.');
-      }
-    }
-    set({ subscription: sub });
+    const deviceEntitlement = await syncDeviceEntitlement(sub, get().user?.id);
+    set({ subscription: sub, deviceEntitlement });
     await Promise.allSettled([get().loadSubscriptionHistory(), get().loadPaymentHistory()]);
-    return sub;
+    return { subscription: sub, deviceEntitlement };
   },
 
   refreshAll: async () => {
@@ -1202,6 +1231,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       isAuthenticated: false,
       user: null,
       subscription: null,
+      deviceEntitlement: null,
       subscriptionHistory: [],
       vehicles: [],
       preferences: DEFAULT_PREFERENCES,

@@ -110,8 +110,8 @@ export const RedeemCouponScreen: React.FC = () => {
     setError(null);
     Keyboard.dismiss();
     try {
-      const subscription = await redeemCoupon(code);
-      navigation.replace('SubscriptionSuccess', { subscription });
+      const { subscription, deviceEntitlement } = await redeemCoupon(code);
+      navigation.replace('SubscriptionSuccess', { subscription, deviceEntitlement });
     } catch (err) {
       // The redemption may have succeeded even if the response was lost: check before showing an error
       if (
@@ -120,7 +120,10 @@ export const RedeemCouponScreen: React.FC = () => {
       ) {
         const latest = await refreshSubscription().catch(() => null);
         if (latest && latest.status === 'active' && latest.hasAccess) {
-          navigation.replace('SubscriptionSuccess', { subscription: latest });
+          navigation.replace('SubscriptionSuccess', {
+            subscription: latest,
+            deviceEntitlement: useAppStore.getState().deviceEntitlement ?? undefined,
+          });
           return;
         }
       }
