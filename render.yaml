@@ -17,3 +17,6 @@ services:
         value: "true"
       - key: USE_IN_MEMORY_DB
         value: "false"
+      # Deployed frontends (public website + admin dashboard). Not secret.
+      - key: CORS_ALLOWED_ORIGINS
+        value: "https://rideassist-theta.vercel.app,https://rideassist-admin.vercel.app"

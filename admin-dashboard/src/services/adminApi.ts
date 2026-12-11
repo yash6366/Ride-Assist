@@ -20,10 +20,18 @@ import type {
   DriverListResponse,
   PaginatedResponse,
 } from '../types/admin';
+import { resolveAdminApiBaseUrl } from './apiBaseUrl';
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') ||
-  (import.meta.env.PROD ? '/api/v1' : 'http://localhost:4000/api/v1');
+const resolvedBase = resolveAdminApiBaseUrl({
+  configured: import.meta.env.VITE_API_BASE_URL,
+  isProd: import.meta.env.PROD,
+  allowDirect: import.meta.env.VITE_API_DIRECT === 'true',
+  currentOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+});
+if (resolvedBase.warning) {
+  console.warn(`[RideAssist Admin] ${resolvedBase.warning}`);
+}
+export const API_BASE_URL = resolvedBase.baseUrl;
 
 /**
  * SECURITY: Access token is kept STRICTLY in module memory — never in localStorage or sessionStorage.

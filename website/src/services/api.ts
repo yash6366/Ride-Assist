@@ -1,8 +1,9 @@
+import { resolveWebsiteApiBaseUrl } from './apiBaseUrl'
 /**
  * Base URL of the RideAssist backend API, including the version prefix,
  * e.g. http://localhost:4000/api/v1 (no trailing slash).
  */
-export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') ?? ''
+export const API_BASE_URL = resolveWebsiteApiBaseUrl(import.meta.env.VITE_API_BASE_URL as string | undefined)
 
 export class ApiError extends Error {
   readonly status: number

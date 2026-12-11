@@ -72,7 +72,7 @@ export const SUPPORTED_PLATFORM_CATALOG = [
   },
 ] as const;
 
-export const DEFAULT_API_BASE_URL = 'https://rideassist-duwl.onrender.com/api/v1';
+export const DEFAULT_API_BASE_URL = 'https://ride-assist-dz9a.onrender.com/api/v1';
 
 /**
  * Public website where drivers buy a Monthly/Yearly plan and receive a 6-digit activation code.
