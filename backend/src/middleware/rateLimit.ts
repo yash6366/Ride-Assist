@@ -88,7 +88,11 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
     legacyHeaders: false,
     passOnStoreError: false,
     store: resolveStore('rl:global:'),
-    skip: (req) => req.path === '/api/v1/webhooks/razorpay' || req.path === '/health',
+    skip: (req) =>
+      req.path === '/api/v1/webhooks/razorpay' ||
+      req.path === '/health' ||
+      req.path === '/health/live' ||
+      req.path === '/health/ready',
     message: {
       success: false,
       error: {
@@ -230,10 +234,7 @@ export async function initializeRateLimitStore(options?: {
     enableReadyCheck: true,
     connectTimeout: 5000,
     maxRetriesPerRequest: 2,
-    retryStrategy: (times) => {
-      if (times > 5) return null;
-      return Math.min(times * 200, 2000);
-    },
+    retryStrategy: (times) => Math.min(times * 500, 10000),
   });
 
   client.on('ready', () => {
@@ -311,6 +312,31 @@ export function getRateLimitStoreMode(): {
     redisConfigured: Boolean(env.REDIS_URL || redisClient),
     redisConnected: redisReady,
   };
+}
+
+export async function checkRedisHealth(): Promise<{ ok: boolean; mode: RateLimitStoreMode; error?: string }> {
+  const state = getRateLimitStoreMode();
+  if (!state.redisConfigured) {
+    if (isStrictEnv) {
+      return { ok: false, mode: state.mode, error: 'Redis is required in staging/production' };
+    }
+    return { ok: true, mode: state.mode };
+  }
+  if (!redisClient) {
+    return { ok: false, mode: state.mode, error: 'Redis client is not initialized' };
+  }
+  try {
+    const pong = await redisClient.ping();
+    return pong === 'PONG'
+      ? { ok: true, mode: 'redis' }
+      : { ok: false, mode: 'redis', error: `Unexpected PING reply` };
+  } catch (err) {
+    return {
+      ok: false,
+      mode: 'redis',
+      error: sanitizeRedisLogText(err instanceof Error ? err.message : String(err)),
+    };
+  }
 }
 
 /**

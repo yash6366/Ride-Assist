@@ -67,7 +67,10 @@ export async function applyTransactionRlsContext(
   const ctx = explicitCtx ?? getDbContext();
   if (!ctx && !env.DB_ENFORCE_RLS) return;
 
-  if (env.DB_ENFORCE_RLS && /^[a-z_][a-z0-9_]*$/i.test(env.DB_RLS_ROLE)) {
+  if (env.DB_ENFORCE_RLS) {
+    if (!/^[a-z_][a-z0-9_]*$/i.test(env.DB_RLS_ROLE)) {
+      throw new Error(`Invalid DB_RLS_ROLE identifier: ${env.DB_RLS_ROLE}`);
+    }
     await client.query(`SET LOCAL ROLE ${env.DB_RLS_ROLE}`);
   }
   await client.query(`SELECT set_config('app.current_user_id', $1, true)`, [ctx?.userId ?? '']);
@@ -117,133 +120,160 @@ function adaptSchemaSqlForPgMem(sql: string): string {
     .replace(/CREATE UNIQUE INDEX IF NOT EXISTS uq_users_active_email[\s\S]*?;/gi, '');
 }
 
+const MIGRATION_ADVISORY_LOCK_KEY = 74829104;
+
+export const EXPECTED_IN_MEMORY_MIGRATIONS = [
+  '001_initial_schema.sql',
+  '003_seed_data.sql',
+  '004_phase2_indexes_and_constraints.sql',
+  '005_home_fare_location_vehicles.sql',
+  '007_p0_security_and_rls_hardening.sql',
+  '010_phase1_porter_and_defaults.sql',
+  '011_phase2_payment_audit.sql',
+  '013_phase3_smart_opportunities.sql',
+  '015_phase4_platform_workflow_and_alerts.sql',
+  '017_pin_auth.sql',
+  '018_guest_device_auth.sql',
+  '019_coupon_subscriptions.sql',
+  '021_public_support_requests.sql',
+  '023_coupon_whatsapp_notifications.sql',
+  '025_admin_test_coupons_inmemory_compat.sql',
+  '025_admin_test_coupons.sql',
+] as const;
+
+export const EXPECTED_POSTGRES_MIGRATIONS = [
+  '001_initial_schema.sql',
+  '002_rls_policies.sql',
+  '003_seed_data.sql',
+  '004_phase2_indexes_and_constraints.sql',
+  '005_home_fare_location_vehicles.sql',
+  '006_rls_driver_vehicles.sql',
+  '007_p0_security_and_rls_hardening.sql',
+  '008_p0_rls_hardening.sql',
+  '009_p0_rls_role_grant.sql',
+  '010_phase1_porter_and_defaults.sql',
+  '011_phase2_payment_audit.sql',
+  '012_phase2_rls_payment_audit.sql',
+  '013_phase3_smart_opportunities.sql',
+  '014_phase3_rls_smart_opportunities.sql',
+  '015_phase4_platform_workflow_and_alerts.sql',
+  '016_phase4_rls_and_retention.sql',
+  '017_pin_auth.sql',
+  '018_guest_device_auth.sql',
+  '019_coupon_subscriptions.sql',
+  '020_rls_coupon_subscriptions.sql',
+  '021_public_support_requests.sql',
+  '022_rls_public_support_requests.sql',
+  '023_coupon_whatsapp_notifications.sql',
+  '024_rls_coupon_whatsapp_notifications.sql',
+  '025_admin_test_coupons.sql',
+] as const;
+
 export async function runMigrations(): Promise<string[]> {
   const p = await getPool();
   const migrationsDir = path.resolve(__dirname, '../../migrations');
   const inMem = isUsingInMemoryDb();
+  const migrationFiles = inMem ? EXPECTED_IN_MEMORY_MIGRATIONS : EXPECTED_POSTGRES_MIGRATIONS;
 
-  const migrationFiles = inMem
-    ? [
-        '001_initial_schema.sql',
-        '003_seed_data.sql',
-        '004_phase2_indexes_and_constraints.sql',
-        '005_home_fare_location_vehicles.sql',
-        '007_p0_security_and_rls_hardening.sql',
-        '010_phase1_porter_and_defaults.sql',
-        '011_phase2_payment_audit.sql',
-        '013_phase3_smart_opportunities.sql',
-        '015_phase4_platform_workflow_and_alerts.sql',
-        '017_pin_auth.sql',
-        '018_guest_device_auth.sql',
-        '019_coupon_subscriptions.sql',
-        '021_public_support_requests.sql',
-        '023_coupon_whatsapp_notifications.sql',
-        '025_admin_test_coupons_inmemory_compat.sql',
-        '025_admin_test_coupons.sql',
-      ]
-    : [
-        '001_initial_schema.sql',
-        '002_rls_policies.sql',
-        '003_seed_data.sql',
-        '004_phase2_indexes_and_constraints.sql',
-        '005_home_fare_location_vehicles.sql',
-        '006_rls_driver_vehicles.sql',
-        '007_p0_security_and_rls_hardening.sql',
-        '008_p0_rls_hardening.sql',
-        '009_p0_rls_role_grant.sql',
-        '010_phase1_porter_and_defaults.sql',
-        '011_phase2_payment_audit.sql',
-        '012_phase2_rls_payment_audit.sql',
-        '013_phase3_smart_opportunities.sql',
-        '014_phase3_rls_smart_opportunities.sql',
-        '015_phase4_platform_workflow_and_alerts.sql',
-        '016_phase4_rls_and_retention.sql',
-        '017_pin_auth.sql',
-        '018_guest_device_auth.sql',
-        '019_coupon_subscriptions.sql',
-        '020_rls_coupon_subscriptions.sql',
-        '021_public_support_requests.sql',
-        '022_rls_public_support_requests.sql',
-        '023_coupon_whatsapp_notifications.sql',
-        '024_rls_coupon_whatsapp_notifications.sql',
-        '025_admin_test_coupons.sql',
-      ];
+  if (inMem) {
+    let alreadyApplied = new Set<string>();
+    try {
+      const appliedRes = await p.query<{ version: string }>('SELECT version FROM schema_migrations');
+      alreadyApplied = new Set(appliedRes.rows.map((r) => r.version));
+    } catch {
+      alreadyApplied = new Set<string>();
+    }
 
-  // Query existing schema_migrations if the table has already been created by 001_initial_schema.sql
-  let alreadyApplied = new Set<string>();
+    const applied: string[] = [];
+    for (const file of migrationFiles) {
+      if (alreadyApplied.has(file)) {
+        continue;
+      }
+      const fullPath = path.join(migrationsDir, file);
+      const sql = adaptSchemaSqlForPgMem(fs.readFileSync(fullPath, 'utf8'));
+      await p.query(sql);
+      await p.query(
+        `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+        [file]
+      );
+      applied.push(file);
+      logger.info('Applied database migration', { version: file });
+    }
+
+    ready = true;
+    return applied;
+  }
+
+  // Real PostgreSQL: serialize migration execution across replicas/deployments via advisory lock
+  const client = await p.connect();
   try {
-    const appliedRes = await p.query<{ version: string }>('SELECT version FROM schema_migrations');
-    alreadyApplied = new Set(appliedRes.rows.map((r) => r.version));
-  } catch {
-    // Fresh database: 001_initial_schema.sql will create schema_migrations
-    alreadyApplied = new Set<string>();
-  }
+    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
 
-  const applied: string[] = [];
-
-  for (const file of migrationFiles) {
-    if (alreadyApplied.has(file)) {
-      continue;
+    let alreadyApplied = new Set<string>();
+    try {
+      const appliedRes = await client.query<{ version: string }>('SELECT version FROM schema_migrations');
+      alreadyApplied = new Set(appliedRes.rows.map((r) => r.version));
+    } catch {
+      // Fresh database: 001_initial_schema.sql will create schema_migrations
+      alreadyApplied = new Set<string>();
     }
-    const fullPath = path.join(migrationsDir, file);
-    let sql = fs.readFileSync(fullPath, 'utf8');
-    if (inMem) {
-      sql = adaptSchemaSqlForPgMem(sql);
-    }
-    await p.query(sql);
-    await p.query(
-      `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
-      [file]
-    );
-    applied.push(file);
-    logger.info('Applied database migration', { version: file });
-  }
 
-  ready = true;
-  return applied;
+    const applied: string[] = [];
+    for (const file of migrationFiles) {
+      if (alreadyApplied.has(file)) {
+        continue;
+      }
+      const fullPath = path.join(migrationsDir, file);
+      const sql = fs.readFileSync(fullPath, 'utf8');
+      await client.query('BEGIN');
+      try {
+        await client.query(sql);
+        await client.query(
+          `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+          [file]
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      }
+      applied.push(file);
+      logger.info('Applied database migration', { version: file });
+    }
+
+    ready = true;
+    return applied;
+  } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]).catch(() => undefined);
+    client.release();
+  }
 }
 
-export const DEFAULT_ADMIN_EMAIL = 'admin@rideassist.in';
-export const DEFAULT_ADMIN_PHONE = '+919999999999';
-export const DEFAULT_ADMIN_PASSWORD = 'Admin@123';
+export async function verifyMigrationsApplied(): Promise<{ appliedCount: number; missing: string[] }> {
+  const p = await getPool();
+  const expected = isUsingInMemoryDb() ? EXPECTED_IN_MEMORY_MIGRATIONS : EXPECTED_POSTGRES_MIGRATIONS;
+  const appliedRes = await p.query<{ version: string }>('SELECT version FROM schema_migrations');
+  const appliedSet = new Set(appliedRes.rows.map((r) => r.version));
+  const missing = expected.filter((file) => !appliedSet.has(file));
+  return { appliedCount: appliedSet.size, missing };
+}
 
-export async function ensureDefaultAdminAccount(): Promise<void> {
-  const normalizedPhone = normalizeIndianPhone(DEFAULT_ADMIN_PHONE);
-  const phoneHash = hashPhoneNumber(normalizedPhone);
-  const email = DEFAULT_ADMIN_EMAIL;
-  const passwordHash = await hashPassword(DEFAULT_ADMIN_PASSWORD);
-
-  const existing = await query<{ id: string }>(
-    `SELECT id FROM users WHERE (LOWER(email) = $1 OR phone_number = $2) AND deleted_at IS NULL LIMIT 1`,
-    [email, normalizedPhone],
-    { role: 'system_auth' }
+export async function verifyRlsRoleConfiguration(): Promise<void> {
+  if (isUsingInMemoryDb() || !env.DB_ENFORCE_RLS) return;
+  const p = await getPool();
+  const res = await p.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+    `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1 LIMIT 1`,
+    [env.DB_RLS_ROLE]
   );
-
-  if (existing.rows.length > 0) {
-    await query(
-      `UPDATE users
-       SET email = $1,
-           password_hash = $2,
-           role = 'super_admin',
-           is_phone_verified = TRUE,
-           is_active = TRUE,
-           admin_failed_login_attempts = 0,
-           admin_locked_until = NULL,
-           updated_at = NOW()
-       WHERE id = $3`,
-      [email, passwordHash, existing.rows[0].id],
-      { role: 'system_auth' }
-    );
-    return;
+  if (res.rows.length === 0) {
+    throw new Error(`Configured DB_RLS_ROLE "${env.DB_RLS_ROLE}" does not exist in PostgreSQL.`);
   }
-
-  await query(
-    `INSERT INTO users (phone_number, phone_hash, email, password_hash, role, is_phone_verified, is_active)
-     VALUES ($1, $2, $3, $4, 'super_admin', TRUE, TRUE)`,
-    [normalizedPhone, phoneHash, email, passwordHash],
-    { role: 'system_auth' }
-  );
-  logger.info('Bootstrapped default super_admin account', { email });
+  const roleRow = res.rows[0];
+  if (roleRow.rolsuper || roleRow.rolbypassrls) {
+    throw new Error(
+      `Configured DB_RLS_ROLE "${env.DB_RLS_ROLE}" must not have SUPERUSER or BYPASSRLS privileges.`
+    );
+  }
 }
 
 export async function ensureDatabaseReady(): Promise<void> {
@@ -254,11 +284,10 @@ export async function ensureDatabaseReady(): Promise<void> {
       const normalizedPhone = normalizeIndianPhone(env.INITIAL_ADMIN_PHONE);
       const phoneHash = hashPhoneNumber(normalizedPhone);
       const email = env.INITIAL_ADMIN_EMAIL.trim().toLowerCase();
-      const existing = await query<{ id: string }>(
-        `SELECT id FROM users WHERE (LOWER(email) = $1 OR phone_number = $2) AND deleted_at IS NULL LIMIT 1`,
-        [email, normalizedPhone]
+      const existingSuperAdmin = await query<{ id: string }>(
+        `SELECT id FROM users WHERE role = 'super_admin' AND deleted_at IS NULL LIMIT 1`
       );
-      if (existing.rows.length === 0) {
+      if (existingSuperAdmin.rows.length === 0) {
         const passwordHash = await hashPassword(env.INITIAL_ADMIN_PASSWORD);
         await query(
           `INSERT INTO users (phone_number, phone_hash, email, password_hash, role, is_phone_verified, is_active)
@@ -271,14 +300,36 @@ export async function ensureDatabaseReady(): Promise<void> {
   } else {
     const p = await getPool();
     await p.query('SELECT 1');
-    try {
-      await ensureDefaultAdminAccount();
-    } catch (err) {
-      logger.warn('Skipped default admin bootstrap during startup', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    const { missing } = await verifyMigrationsApplied();
+    if (missing.length > 0) {
+      throw new Error(
+        `Database migrations are incomplete (missing: ${missing.join(', ')}). Run "npm run migrate" before starting the server.`
+      );
     }
+    await verifyRlsRoleConfiguration();
     ready = true;
+  }
+}
+
+export async function checkDatabaseHealth(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const p = await getPool();
+    await p.query('SELECT 1');
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Database connectivity check failed',
+    };
+  }
+}
+
+export async function closeDatabasePool(): Promise<void> {
+  if (pool) {
+    const activePool = pool;
+    pool = null;
+    ready = false;
+    await activePool.end().catch(() => undefined);
   }
 }
 

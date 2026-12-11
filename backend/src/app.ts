@@ -2,7 +2,8 @@ import express from 'express';
 import cors, { CorsOptions } from 'cors';
 import helmet from 'helmet';
 import { env } from './config/env';
-import { globalRateLimiter } from './middleware/rateLimit';
+import { checkDatabaseHealth } from './config/database';
+import { checkRedisHealth, globalRateLimiter } from './middleware/rateLimit';
 import { errorHandler } from './middleware/errorHandler';
 import { AppError } from './utils/errors';
 import authRoutes from './routes/authRoutes';
@@ -62,15 +63,36 @@ export function createApp() {
 
   app.use(globalRateLimiter);
 
-  app.get('/health', (_req, res) => {
+  app.get('/health/live', (_req, res) => {
     res.json({
       success: true,
       service: 'rideassist-backend',
-      phase: 2,
-      status: 'healthy',
+      status: 'live',
       timestamp: new Date().toISOString(),
     });
   });
+
+  const readinessHandler = async (_req: express.Request, res: express.Response) => {
+    const [dbHealth, redisHealth] = await Promise.all([
+      checkDatabaseHealth(),
+      checkRedisHealth(),
+    ]);
+    const allOk = dbHealth.ok && redisHealth.ok;
+    res.status(allOk ? 200 : 503).json({
+      success: allOk,
+      service: 'rideassist-backend',
+      phase: 2,
+      status: allOk ? 'healthy' : 'degraded',
+      checks: {
+        database: { status: dbHealth.ok ? 'up' : 'down' },
+        redis: { status: redisHealth.ok ? 'up' : 'down', mode: redisHealth.mode },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  };
+
+  app.get('/health', readinessHandler);
+  app.get('/health/ready', readinessHandler);
 
   // Razorpay webhooks mounted before rate-limited API routes (raw body preserved above)
   app.post('/api/v1/webhooks/razorpay', razorpayWebhookHandler);

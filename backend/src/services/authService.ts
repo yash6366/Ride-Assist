@@ -1,8 +1,5 @@
 import crypto from 'crypto';
 import {
-  DEFAULT_ADMIN_EMAIL,
-  DEFAULT_ADMIN_PASSWORD,
-  ensureDefaultAdminAccount,
   isUsingInMemoryDb,
   query,
   QueryExecutor,
@@ -711,10 +708,6 @@ export async function logoutAllSessions(userId: string) {
 
 export async function adminLogin(email: string, password: string, meta: SessionMeta) {
   const normalizedEmail = email.trim().toLowerCase();
-
-  if (normalizedEmail === DEFAULT_ADMIN_EMAIL && password === DEFAULT_ADMIN_PASSWORD && !isUsingInMemoryDb()) {
-    await ensureDefaultAdminAccount();
-  }
 
   return withKeyLock(`admin-login:${normalizedEmail}`, async () => {
     // Commit failed-attempt increments & lockouts cleanly before throwing errors

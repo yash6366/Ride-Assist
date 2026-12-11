@@ -1,5 +1,5 @@
 import { createApp } from './app';
-import { ensureDatabaseReady } from './config/database';
+import { closeDatabasePool, ensureDatabaseReady } from './config/database';
 import { env } from './config/env';
 import {
   closeRateLimitStore,
@@ -9,6 +9,12 @@ import {
 import { logger } from './utils/logger';
 
 async function start(): Promise<void> {
+  if (env.NODE_ENV === 'production' && env.INITIAL_ADMIN_PASSWORD) {
+    logger.warn(
+      'INITIAL_ADMIN_PASSWORD is still set in the runtime environment; remove it after initial super_admin bootstrap.'
+    );
+  }
+
   await ensureDatabaseReady();
   await initializeRateLimitStore();
   const app = createApp();
@@ -25,6 +31,7 @@ async function start(): Promise<void> {
   const shutdown = async () => {
     server.close();
     await closeRateLimitStore();
+    await closeDatabasePool();
     process.exit(0);
   };
 

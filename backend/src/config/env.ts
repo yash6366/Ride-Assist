@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -158,10 +159,61 @@ export interface AppEnv {
 }
 
 const PLACEHOLDER_MARKERS = ['replace', 'changeme', 'example', 'placeholder', 'dev-only'];
+const PRIVILEGED_DB_ROLES = new Set([
+  'postgres',
+  'supabase_admin',
+  'rds_superuser',
+  'supabase_auth_admin',
+  'supabase_storage_admin',
+  'service_role',
+]);
 
 function looksLikePlaceholder(value: string): boolean {
   const lower = value.toLowerCase();
   return PLACEHOLDER_MARKERS.some((m) => lower.includes(m));
+}
+
+function decodePemOrBase64(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.includes('-----BEGIN ')) {
+    return trimmed.replace(/\\n/g, '\n');
+  }
+  return Buffer.from(trimmed, 'base64').toString('utf8');
+}
+
+function validateEcdsaP256KeyPair(privateKeyRaw: string, publicKeyRaw: string): void {
+  let privateKey: crypto.KeyObject;
+  try {
+    privateKey = crypto.createPrivateKey(decodePemOrBase64(privateKeyRaw));
+  } catch {
+    throw new Error('ENTITLEMENT_SIGNING_PRIVATE_KEY is not a valid PEM or base64-encoded PKCS8 private key.');
+  }
+
+  if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+    throw new Error('ENTITLEMENT_SIGNING_PRIVATE_KEY must be an ECDSA P-256 (prime256v1) private key.');
+  }
+
+  if (publicKeyRaw.trim().length > 0) {
+    let providedPublicKey: crypto.KeyObject;
+    try {
+      providedPublicKey = crypto.createPublicKey(decodePemOrBase64(publicKeyRaw));
+    } catch {
+      throw new Error('ENTITLEMENT_SIGNING_PUBLIC_KEY is not a valid PEM or base64-encoded SPKI public key.');
+    }
+
+    if (
+      providedPublicKey.asymmetricKeyType !== 'ec' ||
+      providedPublicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+    ) {
+      throw new Error('ENTITLEMENT_SIGNING_PUBLIC_KEY must be an ECDSA P-256 (prime256v1) public key.');
+    }
+
+    const derivedSpki = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    const providedSpki = providedPublicKey.export({ type: 'spki', format: 'der' });
+    if (!derivedSpki.equals(providedSpki)) {
+      throw new Error('ENTITLEMENT_SIGNING_PUBLIC_KEY does not match ENTITLEMENT_SIGNING_PRIVATE_KEY.');
+    }
+  }
 }
 
 export function parseEnv(source: Record<string, string | undefined> = process.env): AppEnv {
@@ -204,9 +256,19 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
       ? isStrictEnv
       : d.DB_ENFORCE_RLS === 'true';
 
+  if (!/^[a-z_][a-z0-9_]*$/i.test(d.DB_RLS_ROLE)) {
+    throw new Error('DB_RLS_ROLE must be a valid PostgreSQL role identifier.');
+  }
+
   if (isStrictEnv) {
     if (!databaseUrl || d.USE_IN_MEMORY_DB) {
       throw new Error('DATABASE_URL must be configured and USE_IN_MEMORY_DB must be false in staging/production.');
+    }
+    if (!/^postgres(ql)?:\/\//i.test(databaseUrl)) {
+      throw new Error('DATABASE_URL must use the postgresql:// or postgres:// scheme in staging/production.');
+    }
+    if (PRIVILEGED_DB_ROLES.has(d.DB_RLS_ROLE.toLowerCase())) {
+      throw new Error('DB_RLS_ROLE cannot be a privileged PostgreSQL/Supabase role in staging/production.');
     }
     if (jwtAccessSecret.length < 32 || looksLikePlaceholder(jwtAccessSecret)) {
       throw new Error('JWT_ACCESS_SECRET must be a non-placeholder secret of at least 32 characters in staging/production.');
@@ -252,8 +314,12 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     if (!d.ENTITLEMENT_SIGNING_PRIVATE_KEY || looksLikePlaceholder(d.ENTITLEMENT_SIGNING_PRIVATE_KEY)) {
       throw new Error('ENTITLEMENT_SIGNING_PRIVATE_KEY (ECDSA P-256 PEM or base64 PKCS8) is required in staging/production.');
     }
+    validateEcdsaP256KeyPair(d.ENTITLEMENT_SIGNING_PRIVATE_KEY, d.ENTITLEMENT_SIGNING_PUBLIC_KEY);
     if (!d.REDIS_URL || looksLikePlaceholder(d.REDIS_URL)) {
       throw new Error('REDIS_URL is required in staging/production for distributed rate limiting.');
+    }
+    if (!/^rediss?:\/\//i.test(d.REDIS_URL.trim())) {
+      throw new Error('REDIS_URL must use the redis:// or rediss:// scheme in staging/production.');
     }
     if (couponHmacSecret.length < 32 || looksLikePlaceholder(couponHmacSecret)) {
       throw new Error('COUPON_HMAC_SECRET must be a non-placeholder secret of at least 32 characters in staging/production.');
