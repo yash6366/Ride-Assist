@@ -14,7 +14,30 @@ def releaseStorePassword = System.getenv("RIDEASSIST_UPLOAD_STORE_PASSWORD")
 def releaseKeyAlias = System.getenv("RIDEASSIST_UPLOAD_KEY_ALIAS")
 def releaseKeyPassword = System.getenv("RIDEASSIST_UPLOAD_KEY_PASSWORD")
 def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
-def pinnedEntitlementPublicKey = System.getenv("RIDEASSIST_ENTITLEMENT_PUBLIC_KEY") ?: ""
+// Public key the backend signs subscription entitlements with (Render: ENTITLEMENT_SIGNING_PUBLIC_KEY).
+// It is NOT secret. Set it once in ~/.gradle/gradle.properties or android/gradle.properties as
+//   RIDEASSIST_ENTITLEMENT_PUBLIC_KEY=<value copied from Render>
+// or as an environment variable of the same name. PEM, Base64-of-PEM and Base64 DER (SPKI) are all
+// accepted and normalised to the Base64 DER form the app verifies with. Without it, coupon
+// redemption fails on the device with "entitlement verification failed".
+def normalizeEntitlementPublicKey = { String raw ->
+    def value = (raw ?: "").trim()
+    if (!value) return ""
+    if (!value.contains("BEGIN")) {
+        try {
+            def decoded = new String(value.decodeBase64(), "UTF-8")
+            if (decoded.contains("BEGIN PUBLIC KEY")) value = decoded
+        } catch (ignored) {}
+    }
+    value = value.replace("\\n", "\n")
+    if (value.contains("BEGIN")) {
+        value = value.replaceAll(/-----(BEGIN|END) PUBLIC KEY-----/, "")
+    }
+    return value.replaceAll(/\s+/, "")
+}
+def pinnedEntitlementPublicKey = normalizeEntitlementPublicKey(
+    System.getenv("RIDEASSIST_ENTITLEMENT_PUBLIC_KEY") ?: (project.findProperty("RIDEASSIST_ENTITLEMENT_PUBLIC_KEY") ?: "").toString()
+)
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -94,6 +117,10 @@ android {
 }
 
 gradle.taskGraph.whenReady { graph ->
+    if (!pinnedEntitlementPublicKey?.trim() && graph.allTasks.any { it.name.toLowerCase().contains("debug") }) {
+        logger.warn("WARNING: RIDEASSIST_ENTITLEMENT_PUBLIC_KEY is not set. This debug build cannot verify " +
+            "subscriptions, so redeeming a coupon will fail with 'entitlement verification failed'.")
+    }
     if (graph.allTasks.any { it.name.toLowerCase().contains("release") }) {
         if (!hasReleaseSigning) {
             throw new GradleException(
