@@ -10,6 +10,7 @@ import { HomePage } from './pages/HomePage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { PaymentSuccessPage } from './pages/PaymentSuccessPage'
 import { PricingPage } from './pages/PricingPage'
+import { FaqPage, PrivacyPolicyPage, TermsOfServicePage } from './pages/LegalPage'
 import './App.css'
 
 function App() {
@@ -24,6 +25,9 @@ function App() {
         <Route path="/payment-success" element={<PaymentSuccessPage />} />
         <Route path="/download" element={<DownloadPage />} />
         <Route path="/contact" element={<ContactPage />} />
+        <Route path="/faq" element={<FaqPage />} />
+        <Route path="/privacy" element={<PrivacyPolicyPage />} />
+        <Route path="/terms" element={<TermsOfServicePage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
       <Footer />

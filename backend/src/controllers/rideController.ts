@@ -70,13 +70,15 @@ export async function ingestNotificationBatch(
 
 export async function getActivity(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    const rawPage = typeof req.query.page === 'string' ? Number(req.query.page) : undefined;
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
     const data = await rideService.listRideActivity(req.user!.id, {
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
       fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
       toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
-      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
-      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+      page: rawPage !== undefined && Number.isFinite(rawPage) ? Math.trunc(rawPage) : undefined,
+      limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : undefined,
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -113,6 +115,8 @@ export async function getAnalytics(req: Request, res: Response, next: NextFuncti
 
 export async function listOpportunities(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    const rawPage = typeof req.query.page === 'string' ? Number(req.query.page) : undefined;
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
     const data = await rideService.listRideOpportunities(req.user!.id, {
       platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
       classification: typeof req.query.classification === 'string' ? req.query.classification : undefined,
@@ -124,8 +128,8 @@ export async function listOpportunities(req: Request, res: Response, next: NextF
       minScore: typeof req.query.minScore === 'string' ? Number(req.query.minScore) : undefined,
       maxScore: typeof req.query.maxScore === 'string' ? Number(req.query.maxScore) : undefined,
       sortBy: req.query.sortBy === 'score' ? 'score' : 'detected_at',
-      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
-      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+      page: rawPage !== undefined && Number.isFinite(rawPage) ? Math.trunc(rawPage) : undefined,
+      limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : undefined,
     });
     res.json({ success: true, data });
   } catch (err) {

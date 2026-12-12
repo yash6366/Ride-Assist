@@ -50,7 +50,28 @@ interface RideAssistNativeModuleSpec {
     alertSnoozeMinutes?: number;
     lockscreenPrivacyMode?: boolean;
     diagnosticModeEnabled?: boolean;
+    autoAcceptAuthorized?: boolean;
+    voiceAnnouncementsEnabled?: boolean;
+    voiceConfirmationEnabled?: boolean;
+    accessibilityConsentAccepted?: boolean;
   }): Promise<boolean>;
+  openAccessibilitySettings?(): Promise<boolean>;
+  requestAudioPermission?(): Promise<boolean>;
+  triggerEmergencyStop?(): Promise<boolean>;
+  clearEmergencyStop?(): Promise<boolean>;
+  speakAnnouncement?(text: string): Promise<boolean>;
+  getCurrentRideState?(): Promise<{
+    emergencyStopped: boolean;
+    state: string;
+    requestId?: string;
+    platformName?: string;
+    packageName?: string;
+    fareInr?: number;
+    stateReason?: string;
+    source?: string;
+    screenType?: string;
+    hasAcceptAction?: boolean;
+  }>;
   openPartnerApp?(packageName: string): Promise<boolean>;
   snoozeAlerts?(minutes: number): Promise<number>;
   clearAlertSnooze?(): Promise<boolean>;
@@ -223,9 +244,58 @@ export const RideAssistNative = {
     alertSnoozeMinutes?: number;
     lockscreenPrivacyMode?: boolean;
     diagnosticModeEnabled?: boolean;
+    autoAcceptAuthorized?: boolean;
+    voiceAnnouncementsEnabled?: boolean;
+    voiceConfirmationEnabled?: boolean;
+    accessibilityConsentAccepted?: boolean;
   }): Promise<boolean> {
     if (!nativeModule) return false;
     return nativeModule.syncAssistantConfig(config);
+  },
+
+  async openAccessibilitySettings(): Promise<boolean> {
+    if (!nativeModule || !nativeModule.openAccessibilitySettings) return false;
+    return nativeModule.openAccessibilitySettings();
+  },
+
+  async requestAudioPermission(): Promise<boolean> {
+    if (!nativeModule || !nativeModule.requestAudioPermission) return false;
+    return nativeModule.requestAudioPermission();
+  },
+
+  async triggerEmergencyStop(): Promise<boolean> {
+    if (!nativeModule || !nativeModule.triggerEmergencyStop) return false;
+    return nativeModule.triggerEmergencyStop();
+  },
+
+  async clearEmergencyStop(): Promise<boolean> {
+    if (!nativeModule || !nativeModule.clearEmergencyStop) return false;
+    return nativeModule.clearEmergencyStop();
+  },
+
+  async speakAnnouncement(text: string): Promise<boolean> {
+    if (!nativeModule || !nativeModule.speakAnnouncement) return false;
+    return nativeModule.speakAnnouncement(text);
+  },
+
+  async getCurrentRideState(): Promise<{
+    emergencyStopped: boolean;
+    state: string;
+    requestId?: string;
+    platformName?: string;
+    packageName?: string;
+    fareInr?: number;
+    stateReason?: string;
+    source?: string;
+    screenType?: string;
+    hasAcceptAction?: boolean;
+  } | null> {
+    if (!nativeModule || !nativeModule.getCurrentRideState) return null;
+    try {
+      return await nativeModule.getCurrentRideState();
+    } catch {
+      return null;
+    }
   },
 
   async setActiveUserId(userId: string | null): Promise<boolean> {

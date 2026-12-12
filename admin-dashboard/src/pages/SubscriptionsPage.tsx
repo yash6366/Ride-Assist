@@ -72,6 +72,10 @@ export const SubscriptionsPage: React.FC = () => {
 
   const handleSaveSubscription = async () => {
     if (!editing) return;
+    if (editing.status === 'trial' && nextStatus === 'active') {
+      showToast('Trial subscriptions cannot be promoted to active without payment; select Expired, Cancelled, or Refunded.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
       await adminApi.updateSubscription(editing.id, {
@@ -226,7 +230,13 @@ export const SubscriptionsPage: React.FC = () => {
               }
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-navy-700 dark:bg-navy-950 dark:text-white"
             >
-              <option value="active">Active</option>
+              {editing?.status === 'trial' ? (
+                <option value="active" disabled>
+                  Active (requires paid plan)
+                </option>
+              ) : (
+                <option value="active">Active</option>
+              )}
               <option value="expired">Expired</option>
               <option value="cancelled">Cancelled</option>
               <option value="refunded">Refunded</option>

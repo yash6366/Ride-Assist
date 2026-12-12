@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
@@ -22,10 +22,39 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const [quietStart, setQuietStart] = useState(preferences.quietHoursStart ?? '23:00');
   const [quietEnd, setQuietEnd] = useState(preferences.quietHoursEnd ?? '06:00');
   const [diagExportMessage, setDiagExportMessage] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setQuietStart(preferences.quietHoursStart ?? '23:00');
+    setQuietEnd(preferences.quietHoursEnd ?? '06:00');
+  }, [preferences.quietHoursStart, preferences.quietHoursEnd]);
+
+  const safeUpdate = async (updates: Parameters<typeof updatePreferences>[0]) => {
+    setSettingsError(null);
+    try {
+      await updatePreferences(updates);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Unable to save settings.');
+    }
+  };
+
+  const safeSnooze = async (mins: number) => {
+    setSettingsError(null);
+    try {
+      await snoozeAlerts(mins);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Unable to update alert snooze.');
+    }
+  };
 
   const handleSaveApi = async () => {
-    if (!apiUrl.trim().startsWith('http')) return;
-    await setApiBaseUrl(apiUrl.trim());
+    const trimmed = apiUrl.trim();
+    if (!/^https?:\/\/.+/i.test(trimmed)) {
+      setSettingsError('Enter a valid http:// or https:// backend API URL.');
+      return;
+    }
+    setSettingsError(null);
+    await setApiBaseUrl(trimmed);
     setSavedUrl(true);
   };
 
@@ -36,6 +65,8 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         subtitle="Appearance, alert behavior & backend endpoint"
         onBack={() => navigation.goBack()}
       />
+
+      {settingsError ? <InfoBanner title="Settings Error" description={settingsError} tone="warning" /> : null}
 
       <Card style={{ gap: spacing.md }}>
         <Text style={[typography.h3, { color: palette.textPrimary }]}>Theme Appearance</Text>
@@ -77,7 +108,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           </View>
           <Switch
             value={preferences.soundAlertsEnabled}
-            onValueChange={(v) => updatePreferences({ soundAlertsEnabled: v })}
+            onValueChange={(v) => void safeUpdate({ soundAlertsEnabled: v })}
             trackColor={{ false: palette.border, true: palette.accentGreen }}
             thumbColor="#FFFFFF"
           />
@@ -91,7 +122,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           </View>
           <Switch
             value={preferences.vibrationAlertsEnabled}
-            onValueChange={(v) => updatePreferences({ vibrationAlertsEnabled: v })}
+            onValueChange={(v) => void safeUpdate({ vibrationAlertsEnabled: v })}
             trackColor={{ false: palette.border, true: palette.accentGreen }}
             thumbColor="#FFFFFF"
           />
@@ -105,7 +136,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           </View>
           <Switch
             value={preferences.lockscreenPrivacyMode !== false}
-            onValueChange={(v) => updatePreferences({ lockscreenPrivacyMode: v })}
+            onValueChange={(v) => void safeUpdate({ lockscreenPrivacyMode: v })}
             trackColor={{ false: palette.border, true: palette.accentGreen }}
             thumbColor="#FFFFFF"
           />
@@ -120,7 +151,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           <Switch
             value={preferences.quietHoursEnabled}
             onValueChange={(v) =>
-              updatePreferences({
+              void safeUpdate({
                 quietHoursEnabled: v,
                 quietHoursStart: quietStart,
                 quietHoursEnd: quietEnd,
@@ -154,7 +185,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           {[15, 30, 0].map((mins) => (
             <TouchableOpacity
               key={mins}
-              onPress={() => void snoozeAlerts(mins)}
+              onPress={() => void safeSnooze(mins)}
               style={[
                 styles.modeChip,
                 { backgroundColor: palette.background, borderColor: palette.border },
@@ -179,7 +210,7 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
           </View>
           <Switch
             value={Boolean(preferences.diagnosticModeEnabled)}
-            onValueChange={(v) => updatePreferences({ diagnosticModeEnabled: v })}
+            onValueChange={(v) => void safeUpdate({ diagnosticModeEnabled: v })}
             trackColor={{ false: palette.border, true: palette.accentGreen }}
             thumbColor="#FFFFFF"
           />

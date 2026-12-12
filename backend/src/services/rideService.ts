@@ -434,7 +434,8 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       timestampMs: tsCheck.timestamp.getTime(),
     });
 
-  return withTransaction(async (client) => {
+  try {
+    return await withTransaction(async (client) => {
     // 4. Duplicate notification detection
     const dupRes = await client.query<{ id: string; is_eligible: boolean; opportunity_score: number | null }>(
       `SELECT id, is_eligible, opportunity_score FROM ride_notifications
@@ -652,6 +653,36 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       detectedAt: new Date(oppRes.rows[0].detected_at).toISOString(),
     };
   }, { userId, role: 'driver' });
+  } catch (err) {
+    if (typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505') {
+      const existingDup = await query<{ id: string; is_eligible: boolean; opportunity_score: number | null }>(
+        `SELECT id, is_eligible, opportunity_score FROM ride_notifications
+         WHERE user_id = $1 AND dedupe_key = $2
+         LIMIT 1`,
+        [userId, dedupeKey]
+      );
+      if (existingDup.rows[0]) {
+        return {
+          accepted: true,
+          duplicate: true,
+          notificationId: existingDup.rows[0].id,
+          platformName: resolvedPlatformName,
+          platformSlug: resolvedSlug,
+          notificationFormatVerified: false,
+          detectedFareInr: evaluated.detectedFareInr,
+          detectedFarePaise: evaluated.detectedFarePaise,
+          appliedMinimumFareInr: prefs.minimumFareInr,
+          isEligible: existingDup.rows[0].is_eligible,
+          shouldAlertDriver: false,
+          classification: 'DUPLICATE' as const,
+          score: existingDup.rows[0].opportunity_score ?? 0,
+          algorithmVersion: evaluated.algorithmVersion,
+          reason: 'DUPLICATE_NOTIFICATION_SUPPRESSED',
+        };
+      }
+    }
+    throw err;
+  }
 }
 
 export async function ingestRideNotificationBatch(
@@ -715,8 +746,10 @@ export async function listRideActivity(
     limit?: number;
   }
 ) {
-  const page = Math.max(1, options.page ?? 1);
-  const limit = Math.min(Math.max(1, options.limit ?? 20), 100);
+  const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
+  const limit = Number.isFinite(options.limit)
+    ? Math.min(Math.max(1, Math.trunc(options.limit!)), 100)
+    : 20;
   const offset = (page - 1) * limit;
 
   const clauses: string[] = ['user_id = $1'];
@@ -919,8 +952,10 @@ export async function listRideOpportunities(
     limit?: number;
   }
 ) {
-  const page = Math.max(1, Number.isFinite(options.page) ? Number(options.page) : 1);
-  const limit = Math.min(Math.max(1, Number.isFinite(options.limit) ? Number(options.limit) : 20), 100);
+  const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
+  const limit = Number.isFinite(options.limit)
+    ? Math.min(Math.max(1, Math.trunc(options.limit!)), 100)
+    : 20;
   const offset = (page - 1) * limit;
 
   const clauses: string[] = ['user_id = $1'];
@@ -1321,7 +1356,7 @@ export async function applyOpportunityDecision(
 
   const nextStatus = ACTION_TO_STATUS[input.action];
 
-  return withTransaction(async (client) => {
+  await withTransaction(async (client) => {
     const existingRes = await client.query<{
       id: string;
       activity_id: string | null;
@@ -1365,9 +1400,13 @@ export async function applyOpportunityDecision(
         activityStatus = 'driver_marked_completed';
       }
       if (activityStatus) {
+        const earningsVerified = input.action === 'confirm_accepted';
         await client.query(
-          `UPDATE ride_activity SET status = $1 WHERE id = $2 AND user_id = $3`,
-          [activityStatus, existing.activity_id, userId]
+          `UPDATE ride_activity
+           SET status = $1,
+               earnings_verified = CASE WHEN $4 THEN TRUE ELSE earnings_verified END
+           WHERE id = $2 AND user_id = $3`,
+          [activityStatus, existing.activity_id, userId, earningsVerified]
         );
       }
     }
@@ -1389,9 +1428,10 @@ export async function applyOpportunityDecision(
        VALUES ($1, $2, $3, $4, 'driver_manual', $5)`,
       [opportunityId, userId, existing.driver_status, nextStatus, input.notes ?? null]
     );
-
-    return getRideOpportunityDetail(userId, opportunityId);
   });
+
+  // Read committed state outside the write transaction
+  return getRideOpportunityDetail(userId, opportunityId);
 }
 
 export async function getSimilarOpportunities(userId: string, opportunityId: string) {
@@ -1440,6 +1480,7 @@ export async function getSimilarOpportunities(userId: string, opportunityId: str
 }
 
 export async function snoozeDriverAlerts(userId: string, minutes: number) {
+  await getRidePreferences(userId);
   if (minutes <= 0) {
     await query(
       `UPDATE ride_preferences SET alert_snoozed_until = NULL, updated_at = NOW() WHERE user_id = $1`,
@@ -1477,6 +1518,16 @@ export async function recordNotificationDelivery(
     processingLatencyMs?: number;
   }
 ) {
+  if (input.opportunityId) {
+    const oppCheck = await query<{ id: string }>(
+      `SELECT id FROM ride_opportunities WHERE id = $1 AND user_id = $2 LIMIT 1`,
+      [input.opportunityId, userId]
+    );
+    if (oppCheck.rows.length === 0) {
+      throw new AppError('Ride opportunity not found for this account.', 404, 'OPPORTUNITY_NOT_FOUND');
+    }
+  }
+
   const res = await query<{ id: string; created_at: Date }>(
     `INSERT INTO notification_delivery_logs
       (user_id, opportunity_id, platform_slug, delivery_channel, delivery_status, suppression_reason, processing_latency_ms)

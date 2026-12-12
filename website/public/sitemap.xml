@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://rideassist.example/</loc></url>
-  <url><loc>https://rideassist.example/pricing</loc></url>
-  <url><loc>https://rideassist.example/download</loc></url>
-  <url><loc>https://rideassist.example/contact</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/pricing</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/download</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/contact</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/faq</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/privacy</loc></url>
+  <url><loc>https://rideassist-theta.vercel.app/terms</loc></url>
 </urlset>

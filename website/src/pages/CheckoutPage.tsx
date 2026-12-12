@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Info, ShieldCheck, TicketCheck } from 'lucide-react'
@@ -18,6 +18,16 @@ export function CheckoutPage() {
   const [form, setForm] = useState<CheckoutCustomer>({ name: '', phone: '', email: '' })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const idempotencyRef = useRef<{ signature: string; key: string } | null>(null)
+
+  function getAttemptIdempotencyKey(signature: string): string {
+    if (idempotencyRef.current?.signature === signature) {
+      return idempotencyRef.current.key
+    }
+    const key = crypto.randomUUID()
+    idempotencyRef.current = { signature, key }
+    return key
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -30,7 +40,8 @@ export function CheckoutPage() {
     setLoading(true)
     let checkoutOpened = false
     try {
-      const order = await createSubscriptionOrder(plan.id, customer, crypto.randomUUID())
+      const attemptSig = `${plan.id}:${customer.name}:${customer.phone}:${customer.email}`
+      const order = await createSubscriptionOrder(plan.id, customer, getAttemptIdempotencyKey(attemptSig))
       if (!order?.razorpayKeyId || !order.orderId || !Number.isFinite(order.amountPaise) || order.amountPaise <= 0) {
         throw new Error('The payment service returned an invalid order. Please contact support.')
       }
@@ -52,6 +63,7 @@ export function CheckoutPage() {
           try {
             const result = await verifySubscriptionPayment(payment)
             if (!result?.verified) throw new Error('Payment could not be verified.')
+            idempotencyRef.current = null
             navigate(`/payment-success?order=${encodeURIComponent(result.razorpayOrderId)}`)
           } catch (caught) {
             setError(
@@ -66,6 +78,12 @@ export function CheckoutPage() {
             if (!paid) reportPaymentFailure(order.orderId, 'Checkout closed by customer').catch(() => undefined)
           },
         },
+      })
+      checkout.on?.('payment.failed', (failure) => {
+        const desc = failure?.error?.description || 'Payment failed in Razorpay Checkout.'
+        reportPaymentFailure(order.orderId, desc).catch(() => undefined)
+        setError(desc)
+        setLoading(false)
       })
       checkout.open()
       checkoutOpened = true

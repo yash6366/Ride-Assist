@@ -34,29 +34,76 @@ function buildLastNMonthsIst(months: number): string[] {
 }
 
 export async function getAdminOverview() {
-  const driversRes = await query<{ id: string; is_active: boolean; created_at: Date }>(
-    `SELECT id, is_active, created_at FROM users WHERE role = 'driver' AND deleted_at IS NULL`
-  );
-
   const nowMs = Date.now();
-  const sevenDaysAgo = nowMs - 7 * 24 * 3600 * 1000;
+  const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
   const thirtyDaysAgo = nowMs - 30 * 24 * 3600 * 1000;
-  const yearAgo = nowMs - 365 * 24 * 3600 * 1000;
-
-  let activeDrivers = 0;
-  let newRegistrationsLast7d = 0;
+  const yearAgoIso = new Date(nowMs - 365 * 24 * 3600 * 1000).toISOString();
+  const sixMonthsAgoIso = new Date(nowMs - 185 * 24 * 3600 * 1000).toISOString();
 
   const dailyRegKeys = buildLastNDaysIst(14);
   const dailyRegMap = new Map<string, number>(dailyRegKeys.map((k) => [k, 0]));
-
   const monthlyKeys = buildLastNMonthsIst(6);
   const monthlyRegMap = new Map<string, number>(monthlyKeys.map((k) => [k, 0]));
 
-  for (const d of driversRes.rows) {
-    if (d.is_active) activeDrivers += 1;
-    const createdMs = new Date(d.created_at).getTime();
-    if (createdMs >= sevenDaysAgo) newRegistrationsLast7d += 1;
+  const [driverStatsRes, recentDriversRes, subsAggRes, payAggRes, recentPayRes, ticketsRes, ridesAggRes] =
+    await Promise.all([
+      query<{ total: string; active: string | null; last_7d: string | null }>(
+        `SELECT COUNT(*)::text AS total,
+                SUM(CASE WHEN is_active THEN 1 ELSE 0 END)::text AS active,
+                SUM(CASE WHEN created_at >= $1 THEN 1 ELSE 0 END)::text AS last_7d
+         FROM users
+         WHERE role = 'driver' AND deleted_at IS NULL`,
+        [sevenDaysAgoIso]
+      ),
+      query<{ created_at: Date }>(
+        `SELECT created_at
+         FROM users
+         WHERE role = 'driver' AND deleted_at IS NULL AND created_at >= $1`,
+        [sixMonthsAgoIso]
+      ),
+      query<{ status: string; plan_code: string; total_cnt: string; active_cnt: string | null }>(
+        `SELECT status, plan_code,
+                COUNT(*)::text AS total_cnt,
+                SUM(CASE WHEN expires_at > NOW() THEN 1 ELSE 0 END)::text AS active_cnt
+         FROM user_subscriptions
+         GROUP BY status, plan_code`
+      ),
+      query<{ status: string; cnt: string; verified_cnt: string | null; gross_paise: string | null; ref_paise: string | null }>(
+        `SELECT status,
+                COUNT(*)::text AS cnt,
+                SUM(CASE WHEN verified_server_side THEN 1 ELSE 0 END)::text AS verified_cnt,
+                SUM(amount_paise)::text AS gross_paise,
+                SUM(refunded_amount_paise)::text AS ref_paise
+         FROM payment_transactions
+         GROUP BY status`
+      ),
+      query<{ gross_paise: string; ref_paise: string; plan_code: string; created_at: Date }>(
+        `SELECT pt.amount_paise::text AS gross_paise,
+                pt.refunded_amount_paise::text AS ref_paise,
+                sp.code AS plan_code, pt.created_at
+         FROM payment_transactions pt
+         JOIN subscription_plans sp ON sp.id = pt.plan_id
+         WHERE pt.status IN ('captured', 'partially_refunded') AND pt.created_at >= $1`,
+        [yearAgoIso]
+      ),
+      query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM support_tickets WHERE status IN ('open', 'in_progress')`
+      ),
+      query<{ platform_name: string | null; total: string; eligible: string | null; rejected: string | null }>(
+        `SELECT platform_name,
+                COUNT(*)::text AS total,
+                SUM(CASE WHEN is_eligible THEN 1 ELSE 0 END)::text AS eligible,
+                SUM(CASE WHEN NOT is_eligible THEN 1 ELSE 0 END)::text AS rejected
+         FROM ride_notifications
+         GROUP BY platform_name`
+      ),
+    ]);
 
+  const totalRegisteredDrivers = Number(driverStatsRes.rows[0]?.total ?? 0);
+  const activeDrivers = Number(driverStatsRes.rows[0]?.active ?? 0);
+  const newRegistrationsLast7d = Number(driverStatsRes.rows[0]?.last_7d ?? 0);
+
+  for (const d of recentDriversRes.rows) {
     const istDate = toIstDateString(new Date(d.created_at));
     if (dailyRegMap.has(istDate)) {
       dailyRegMap.set(istDate, (dailyRegMap.get(istDate) ?? 0) + 1);
@@ -67,114 +114,92 @@ export async function getAdminOverview() {
     }
   }
 
-  const subsRes = await query<{ status: string; plan_code: string; expires_at: Date }>(
-    'SELECT status, plan_code, expires_at FROM user_subscriptions'
-  );
-
   let activeSubscriptions = 0;
   let freeTrialUsers = 0;
   let expiredSubscriptions = 0;
   let cancelledSubscriptions = 0;
   let refundedSubscriptions = 0;
-
   let activeMonthlyCount = 0;
   let activeYearlyCount = 0;
 
-  for (const s of subsRes.rows) {
-    const expired = new Date(s.expires_at).getTime() <= nowMs;
-    if (s.status === 'active' && !expired) {
-      activeSubscriptions += 1;
-      if (s.plan_code === 'monthly_199') activeMonthlyCount += 1;
-      if (s.plan_code === 'yearly_1999') activeYearlyCount += 1;
-    } else if (s.status === 'trial' && !expired) {
-      freeTrialUsers += 1;
+  for (const s of subsAggRes.rows) {
+    const totalCnt = Number(s.total_cnt ?? 0);
+    const activeCnt = Number(s.active_cnt ?? 0);
+    if (s.status === 'active') {
+      activeSubscriptions += activeCnt;
+      expiredSubscriptions += totalCnt - activeCnt;
+      if (s.plan_code === 'monthly_199') activeMonthlyCount += activeCnt;
+      if (s.plan_code === 'yearly_1999') activeYearlyCount += activeCnt;
+    } else if (s.status === 'trial') {
+      freeTrialUsers += activeCnt;
+      expiredSubscriptions += totalCnt - activeCnt;
     } else if (s.status === 'cancelled') {
-      cancelledSubscriptions += 1;
+      cancelledSubscriptions += totalCnt;
     } else if (s.status === 'refunded') {
-      refundedSubscriptions += 1;
+      refundedSubscriptions += totalCnt;
     } else {
-      expiredSubscriptions += 1;
+      expiredSubscriptions += totalCnt;
     }
   }
 
-  const allPaymentsRes = await query<{
-    amount_paise: number;
-    refunded_amount_paise: number;
-    status: string;
-    verified_server_side: boolean;
-    plan_code: string;
-    created_at: Date;
-  }>(
-    `SELECT pt.amount_paise, pt.refunded_amount_paise, pt.status, pt.verified_server_side,
-            sp.code AS plan_code, pt.created_at
-     FROM payment_transactions pt
-     JOIN subscription_plans sp ON sp.id = pt.plan_id`
-  );
+  let totalNetRevenueInr = 0;
+  let totalVerifiedPayments = 0;
+  const paymentBreakdownCounts = { captured: 0, failed: 0, pending: 0, refunded: 0 };
+
+  for (const p of payAggRes.rows) {
+    const cnt = Number(p.cnt ?? 0);
+    if (p.status === 'captured') paymentBreakdownCounts.captured += cnt;
+    else if (p.status === 'failed') paymentBreakdownCounts.failed += cnt;
+    else if (p.status === 'refunded' || p.status === 'partially_refunded') {
+      paymentBreakdownCounts.refunded += cnt;
+    } else {
+      paymentBreakdownCounts.pending += cnt;
+    }
+    if (p.status === 'captured' || p.status === 'partially_refunded') {
+      totalVerifiedPayments += Number(p.verified_cnt ?? 0);
+      totalNetRevenueInr += (Number(p.gross_paise ?? 0) - Number(p.ref_paise ?? 0)) / 100;
+    }
+  }
 
   let monthlyRevenueInr = 0;
   let yearlyRevenueInr = 0;
-  let totalNetRevenueInr = 0;
   let monthlyPlanRevenueInr = 0;
   let yearlyPlanRevenueInr = 0;
-  let totalVerifiedPayments = 0;
-
   const monthlyRevMap = new Map<string, number>(monthlyKeys.map((k) => [k, 0]));
-  const paymentBreakdownCounts = {
-    captured: 0,
-    failed: 0,
-    pending: 0,
-    refunded: 0,
-  };
 
-  for (const p of allPaymentsRes.rows) {
-    if (p.status === 'captured') paymentBreakdownCounts.captured += 1;
-    else if (p.status === 'failed') paymentBreakdownCounts.failed += 1;
-    else if (p.status === 'refunded' || p.status === 'partially_refunded') {
-      paymentBreakdownCounts.refunded += 1;
-    } else {
-      paymentBreakdownCounts.pending += 1;
-    }
-
-    if (p.verified_server_side && (p.status === 'captured' || p.status === 'partially_refunded')) {
-      totalVerifiedPayments += 1;
-    }
-
-    if (p.status === 'captured' || p.status === 'partially_refunded') {
-      const netInr = (Number(p.amount_paise) - Number(p.refunded_amount_paise)) / 100;
-      const ts = new Date(p.created_at).getTime();
-      totalNetRevenueInr += netInr;
-      if (ts >= thirtyDaysAgo) monthlyRevenueInr += netInr;
-      if (ts >= yearAgo) yearlyRevenueInr += netInr;
-      if (p.plan_code === 'monthly_199') monthlyPlanRevenueInr += netInr;
-      if (p.plan_code === 'yearly_1999') yearlyPlanRevenueInr += netInr;
-
-      const monthKey = toIstDateString(new Date(p.created_at)).slice(0, 7);
-      if (monthlyRevMap.has(monthKey)) {
-        monthlyRevMap.set(monthKey, Math.round(((monthlyRevMap.get(monthKey) ?? 0) + netInr) * 100) / 100);
-      }
+  for (const p of recentPayRes.rows) {
+    const netInr = (Number(p.gross_paise ?? 0) - Number(p.ref_paise ?? 0)) / 100;
+    const ts = new Date(p.created_at).getTime();
+    yearlyRevenueInr += netInr;
+    if (ts >= thirtyDaysAgo) monthlyRevenueInr += netInr;
+    if (p.plan_code === 'monthly_199') monthlyPlanRevenueInr += netInr;
+    if (p.plan_code === 'yearly_1999') yearlyPlanRevenueInr += netInr;
+    const monthKey = toIstDateString(new Date(p.created_at)).slice(0, 7);
+    if (monthlyRevMap.has(monthKey)) {
+      monthlyRevMap.set(monthKey, Math.round(((monthlyRevMap.get(monthKey) ?? 0) + netInr) * 100) / 100);
     }
   }
 
-  const ticketsRes = await query<{ count: string }>(
-    `SELECT COUNT(*)::text AS count FROM support_tickets WHERE status IN ('open', 'in_progress')`
-  );
-
-  const ridesRes = await query<{ platform_name: string; is_eligible: boolean }>(
-    'SELECT platform_name, is_eligible FROM ride_notifications'
-  );
-
-  const platformCounts = new Map<string, { platform: string; total: number; eligible: number; rejected: number }>();
-  for (const r of ridesRes.rows) {
-    const key = r.platform_name || 'Unknown';
-    const cur = platformCounts.get(key) ?? { platform: key, total: 0, eligible: 0, rejected: 0 };
-    cur.total += 1;
-    if (r.is_eligible) cur.eligible += 1;
-    else cur.rejected += 1;
-    platformCounts.set(key, cur);
+  let totalRideOpportunitiesProcessed = 0;
+  let totalEligibleRideAlerts = 0;
+  const platformAggMap = new Map<string, { platform: string; total: number; eligible: number; rejected: number }>();
+  for (const r of ridesAggRes.rows) {
+    const platform = r.platform_name || 'Unknown';
+    const total = Number(r.total ?? 0);
+    const eligible = Number(r.eligible ?? 0);
+    const rejected = Number(r.rejected ?? 0);
+    totalRideOpportunitiesProcessed += total;
+    totalEligibleRideAlerts += eligible;
+    const cur = platformAggMap.get(platform) ?? { platform, total: 0, eligible: 0, rejected: 0 };
+    cur.total += total;
+    cur.eligible += eligible;
+    cur.rejected += rejected;
+    platformAggMap.set(platform, cur);
   }
+  const rideOpportunitiesByPlatform = Array.from(platformAggMap.values()).sort((a, b) => b.total - a.total);
 
   return {
-    totalRegisteredDrivers: driversRes.rows.length,
+    totalRegisteredDrivers,
     activeDrivers,
     newRegistrationsLast7d,
     activeSubscriptions,
@@ -189,8 +214,8 @@ export async function getAdminOverview() {
     yearlyPlanRevenueInr: Math.round(yearlyPlanRevenueInr * 100) / 100,
     totalVerifiedPayments,
     openSupportTickets: Number(ticketsRes.rows[0]?.count ?? 0),
-    totalRideOpportunitiesProcessed: ridesRes.rows.length,
-    totalEligibleRideAlerts: ridesRes.rows.filter((r) => r.is_eligible).length,
+    totalRideOpportunitiesProcessed,
+    totalEligibleRideAlerts,
     charts: {
       dailyRegistrations: dailyRegKeys.map((date) => ({
         date,
@@ -218,7 +243,7 @@ export async function getAdminOverview() {
         { status: 'Pending', count: paymentBreakdownCounts.pending },
         { status: 'Refunded', count: paymentBreakdownCounts.refunded },
       ],
-      rideOpportunitiesByPlatform: Array.from(platformCounts.values()).sort((a, b) => b.total - a.total),
+      rideOpportunitiesByPlatform,
     },
   };
 }
@@ -231,9 +256,70 @@ export async function listDriversForAdmin(options: {
   page?: number;
   limit?: number;
 }) {
-  const page = Math.max(1, options.page ?? 1);
-  const limit = Math.min(Math.max(1, options.limit ?? 25), 100);
+  const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
+  const limit = Number.isFinite(options.limit)
+    ? Math.min(Math.max(1, Math.trunc(options.limit!)), 100)
+    : 25;
+  const offset = (page - 1) * limit;
 
+  const conditions: string[] = [`u.role = 'driver'`, `u.deleted_at IS NULL`];
+  const params: unknown[] = [];
+
+  if (options.search && options.search.trim()) {
+    params.push(`%${options.search.trim().toLowerCase()}%`);
+    const pIdx = params.length;
+    conditions.push(
+      `(LOWER(COALESCE(dp.full_name, '')) LIKE $${pIdx} OR LOWER(u.phone_number) LIKE $${pIdx} OR LOWER(COALESCE(dp.city, '')) LIKE $${pIdx})`
+    );
+  }
+
+  if (options.city && options.city !== 'all') {
+    params.push(options.city.trim().toLowerCase());
+    conditions.push(`LOWER(COALESCE(dp.city, '')) = $${params.length}`);
+  }
+
+  if (options.vehicleType && options.vehicleType !== 'all') {
+    params.push(options.vehicleType.trim().toLowerCase());
+    conditions.push(`LOWER(COALESCE(dp.vehicle_type, '')) = $${params.length}`);
+  }
+
+  if (options.subscriptionStatus && options.subscriptionStatus !== 'all') {
+    const subStatus = options.subscriptionStatus.trim();
+    const latestJoin = `INNER JOIN (SELECT user_id, MAX(created_at) AS max_created FROM user_subscriptions GROUP BY user_id) latest_us ON latest_us.user_id = us.user_id AND latest_us.max_created = us.created_at`;
+    if (subStatus === 'expired') {
+      conditions.push(
+        `(u.id NOT IN (SELECT user_id FROM user_subscriptions) OR u.id IN (SELECT us.user_id FROM user_subscriptions us ${latestJoin} WHERE us.status = 'expired' OR (us.status IN ('trial', 'active') AND us.expires_at <= NOW())))`
+      );
+    } else if (subStatus === 'trial' || subStatus === 'active') {
+      params.push(subStatus);
+      conditions.push(
+        `u.id IN (SELECT us.user_id FROM user_subscriptions us ${latestJoin} WHERE us.status = $${params.length} AND us.expires_at > NOW())`
+      );
+    } else {
+      params.push(subStatus);
+      conditions.push(
+        `u.id IN (SELECT us.user_id FROM user_subscriptions us ${latestJoin} WHERE us.status = $${params.length})`
+      );
+    }
+  }
+
+  const where = `WHERE ${conditions.join(' AND ')}`;
+
+  const citiesRes = await query<{ city: string }>(
+    `SELECT DISTINCT city FROM driver_profiles WHERE city IS NOT NULL AND city <> '' ORDER BY city ASC`
+  );
+  const availableCities = citiesRes.rows.map((r) => r.city);
+
+  const countRes = await query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count
+     FROM users u
+     LEFT JOIN driver_profiles dp ON dp.user_id = u.id
+     ${where}`,
+    params
+  );
+  const total = Number(countRes.rows[0]?.count ?? 0);
+
+  const pageParams = [...params, limit, offset];
   const res = await query<{
     id: string;
     phone_number: string;
@@ -254,105 +340,81 @@ export async function listDriversForAdmin(options: {
      FROM users u
      LEFT JOIN driver_profiles dp ON dp.user_id = u.id
      LEFT JOIN ride_preferences rp ON rp.user_id = u.id
-     WHERE u.role = 'driver' AND u.deleted_at IS NULL
-     ORDER BY u.created_at DESC`
+     ${where}
+     ORDER BY u.created_at DESC
+     LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+    pageParams
   );
+  const driverRows = res.rows;
 
-  const subsRes = await query<{
-    user_id: string;
-    plan_code: string;
-    status: string;
-    expires_at: Date;
-  }>(
-    `SELECT user_id, plan_code, status, expires_at
-     FROM user_subscriptions
-     ORDER BY created_at DESC`
-  );
-
+  const userIds = driverRows.map((r) => r.id);
   const latestSub = new Map<string, { planCode: string; status: string; expiresAt: string }>();
-  for (const s of subsRes.rows) {
-    if (!latestSub.has(s.user_id)) {
-      const expired = new Date(s.expires_at).getTime() <= Date.now();
-      latestSub.set(s.user_id, {
-        planCode: s.plan_code,
-        status: (s.status === 'trial' || s.status === 'active') && expired ? 'expired' : s.status,
-        expiresAt: new Date(s.expires_at).toISOString(),
-      });
+  const preferredPlatformsMap = new Map<string, string[]>();
+
+  if (userIds.length > 0) {
+    const placeholders = userIds.map((_, idx) => `$${idx + 1}`).join(', ');
+    const subsRes = await query<{
+      user_id: string;
+      plan_code: string;
+      status: string;
+      expires_at: Date;
+    }>(
+      `SELECT user_id, plan_code, status, expires_at
+       FROM user_subscriptions
+       WHERE user_id IN (${placeholders})
+       ORDER BY created_at DESC`,
+      userIds
+    );
+    for (const s of subsRes.rows) {
+      if (!latestSub.has(s.user_id)) {
+        const expired = new Date(s.expires_at).getTime() <= Date.now();
+        latestSub.set(s.user_id, {
+          planCode: s.plan_code,
+          status: (s.status === 'trial' || s.status === 'active') && expired ? 'expired' : s.status,
+          expiresAt: new Date(s.expires_at).toISOString(),
+        });
+      }
+    }
+
+    const prefsRes = await query<{ user_id: string; platform_name: string }>(
+      `SELECT upp.user_id, sp.name AS platform_name
+       FROM user_platform_preferences upp
+       JOIN supported_platforms sp ON sp.id = upp.platform_id
+       WHERE upp.is_enabled = TRUE AND upp.user_id IN (${placeholders})`,
+      userIds
+    );
+    for (const p of prefsRes.rows) {
+      const list = preferredPlatformsMap.get(p.user_id) ?? [];
+      list.push(p.platform_name);
+      preferredPlatformsMap.set(p.user_id, list);
     }
   }
 
-  const prefsRes = await query<{ user_id: string; platform_name: string; is_enabled: boolean }>(
-    `SELECT upp.user_id, sp.name AS platform_name, upp.is_enabled
-     FROM user_platform_preferences upp
-     JOIN supported_platforms sp ON sp.id = upp.platform_id
-     WHERE upp.is_enabled = TRUE`
-  );
-
-  const preferredPlatformsMap = new Map<string, string[]>();
-  for (const p of prefsRes.rows) {
-    const list = preferredPlatformsMap.get(p.user_id) ?? [];
-    list.push(p.platform_name);
-    preferredPlatformsMap.set(p.user_id, list);
-  }
-
-  const allCities = new Set<string>();
-  let items = res.rows.map((r) => {
-    const cityVal = r.city ?? '-';
-    if (r.city) allCities.add(r.city);
-    return {
-      id: r.id,
-      phoneNumber: r.phone_number,
-      email: r.email,
-      isActive: r.is_active,
-      isPhoneVerified: r.is_phone_verified,
-      fullName: r.full_name ?? 'Profile Incomplete',
-      city: cityVal,
-      vehicleType: r.vehicle_type ?? '-',
-      minimumFareInr: r.minimum_fare_inr ?? 200,
-      assistantActive: Boolean(r.assistant_active),
-      preferredPlatforms: preferredPlatformsMap.get(r.id) ?? [],
-      subscription: latestSub.get(r.id) ?? { planCode: 'none', status: 'expired', expiresAt: '' },
-      lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
-      createdAt: new Date(r.created_at).toISOString(),
-    };
-  });
-
-  if (options.search && options.search.trim()) {
-    const q = options.search.trim().toLowerCase();
-    items = items.filter(
-      (i) =>
-        i.fullName.toLowerCase().includes(q) ||
-        i.phoneNumber.toLowerCase().includes(q) ||
-        i.city.toLowerCase().includes(q)
-    );
-  }
-
-  if (options.city && options.city !== 'all') {
-    const c = options.city.trim().toLowerCase();
-    items = items.filter((i) => i.city.toLowerCase() === c);
-  }
-
-  if (options.vehicleType && options.vehicleType !== 'all') {
-    const v = options.vehicleType.trim().toLowerCase();
-    items = items.filter((i) => i.vehicleType.toLowerCase() === v);
-  }
-
-  if (options.subscriptionStatus && options.subscriptionStatus !== 'all') {
-    items = items.filter((i) => i.subscription.status === options.subscriptionStatus);
-  }
-
-  const total = items.length;
-  const offset = (page - 1) * limit;
-  const paged = items.slice(offset, offset + limit);
+  const items = driverRows.map((r) => ({
+    id: r.id,
+    phoneNumber: r.phone_number,
+    email: r.email,
+    isActive: r.is_active,
+    isPhoneVerified: r.is_phone_verified,
+    fullName: r.full_name ?? 'Profile Incomplete',
+    city: r.city ?? '-',
+    vehicleType: r.vehicle_type ?? '-',
+    minimumFareInr: r.minimum_fare_inr ?? 300,
+    assistantActive: Boolean(r.assistant_active),
+    preferredPlatforms: preferredPlatformsMap.get(r.id) ?? [],
+    subscription: latestSub.get(r.id) ?? { planCode: 'none', status: 'expired', expiresAt: '' },
+    lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
 
   return {
-    items: paged,
-    availableCities: Array.from(allCities).sort(),
+    items,
+    availableCities,
     pagination: {
       page,
       limit,
       total,
-      hasMore: offset + paged.length < total,
+      hasMore: offset + items.length < total,
     },
   };
 }
@@ -575,9 +637,40 @@ export async function listSubscriptionsForAdmin(options: {
   page?: number;
   limit?: number;
 }) {
-  const page = Math.max(1, options.page ?? 1);
-  const limit = Math.min(Math.max(1, options.limit ?? 25), 100);
+  const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
+  const limit = Number.isFinite(options.limit)
+    ? Math.min(Math.max(1, Math.trunc(options.limit!)), 100)
+    : 25;
+  const offset = (page - 1) * limit;
 
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (options.status && options.status !== 'all') {
+    if (options.status === 'expired') {
+      conditions.push(`(us.status = 'expired' OR (us.status IN ('trial', 'active') AND us.expires_at <= NOW()))`);
+    } else if (options.status === 'trial' || options.status === 'active') {
+      params.push(options.status);
+      conditions.push(`us.status = $${params.length} AND us.expires_at > NOW()`);
+    } else {
+      params.push(options.status);
+      conditions.push(`us.status = $${params.length}`);
+    }
+  }
+
+  if (options.planCode && options.planCode !== 'all') {
+    params.push(options.planCode);
+    conditions.push(`us.plan_code = $${params.length}`);
+  }
+
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const countRes = await query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM user_subscriptions us ${where}`,
+    params
+  );
+  const total = Number(countRes.rows[0]?.count ?? 0);
+
+  const pageParams = [...params, limit, offset];
   const res = await query<{
     id: string;
     user_id: string;
@@ -600,20 +693,31 @@ export async function listSubscriptionsForAdmin(options: {
      JOIN users u ON u.id = us.user_id
      LEFT JOIN driver_profiles dp ON dp.user_id = us.user_id
      JOIN subscription_plans sp ON sp.id = us.plan_id
-     ORDER BY us.created_at DESC`
+     ${where}
+     ORDER BY us.created_at DESC
+     LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+    pageParams
   );
 
-  const paymentsRes = await query<{ subscription_id: string | null; status: string }>(
-    `SELECT subscription_id, status FROM payment_transactions WHERE subscription_id IS NOT NULL ORDER BY created_at DESC`
-  );
+  const subIds = res.rows.map((r) => r.id);
   const subPaymentStatus = new Map<string, string>();
-  for (const p of paymentsRes.rows) {
-    if (p.subscription_id && !subPaymentStatus.has(p.subscription_id)) {
-      subPaymentStatus.set(p.subscription_id, p.status);
+  if (subIds.length > 0) {
+    const placeholders = subIds.map((_, idx) => `$${idx + 1}`).join(', ');
+    const paymentsRes = await query<{ subscription_id: string | null; status: string }>(
+      `SELECT subscription_id, status
+       FROM payment_transactions
+       WHERE subscription_id IN (${placeholders})
+       ORDER BY created_at DESC`,
+      subIds
+    );
+    for (const p of paymentsRes.rows) {
+      if (p.subscription_id && !subPaymentStatus.has(p.subscription_id)) {
+        subPaymentStatus.set(p.subscription_id, p.status);
+      }
     }
   }
 
-  let items = res.rows.map((r) => {
+  const paged = res.rows.map((r) => {
     const expired = new Date(r.expires_at).getTime() <= Date.now();
     const effectiveStatus =
       (r.status === 'trial' || r.status === 'active') && expired ? 'expired' : r.status;
@@ -636,18 +740,6 @@ export async function listSubscriptionsForAdmin(options: {
       createdAt: new Date(r.created_at).toISOString(),
     };
   });
-
-  if (options.status && options.status !== 'all') {
-    items = items.filter((i) => i.status === options.status);
-  }
-
-  if (options.planCode && options.planCode !== 'all') {
-    items = items.filter((i) => i.planCode === options.planCode);
-  }
-
-  const total = items.length;
-  const offset = (page - 1) * limit;
-  const paged = items.slice(offset, offset + limit);
 
   return {
     items: paged,
@@ -761,8 +853,11 @@ export async function listPaymentsForAdmin(options: {
   const pageParams = [...params, limit, offset];
   const res = await query<{
     id: string;
-    user_id: string;
-    phone_number: string;
+    user_id: string | null;
+    phone_number: string | null;
+    customer_phone: string | null;
+    customer_name: string | null;
+    source: string;
     full_name: string | null;
     plan_name: string;
     plan_code: string;
@@ -778,12 +873,13 @@ export async function listPaymentsForAdmin(options: {
     paid_at: Date | null;
     created_at: Date;
   }>(
-    `SELECT pt.id, pt.user_id, u.phone_number, dp.full_name, sp.name AS plan_name, sp.code AS plan_code,
+    `SELECT pt.id, pt.user_id, u.phone_number, pt.customer_phone, pt.customer_name, pt.source,
+            dp.full_name, sp.name AS plan_name, sp.code AS plan_code,
             pt.razorpay_order_id, pt.razorpay_payment_id, pt.amount_paise, pt.refunded_amount_paise,
             pt.currency, pt.status, pt.refund_status, pt.verified_server_side, pt.webhook_verified,
             pt.paid_at, pt.created_at
      FROM payment_transactions pt
-     JOIN users u ON u.id = pt.user_id
+     LEFT JOIN users u ON u.id = pt.user_id
      LEFT JOIN driver_profiles dp ON dp.user_id = pt.user_id
      JOIN subscription_plans sp ON sp.id = pt.plan_id
      ${where}
@@ -795,9 +891,9 @@ export async function listPaymentsForAdmin(options: {
   return {
     items: res.rows.map((r) => ({
       id: r.id,
-      userId: r.user_id,
-      phoneNumber: r.phone_number,
-      driverName: r.full_name ?? 'Profile Incomplete',
+      userId: r.user_id ?? '',
+      phoneNumber: r.phone_number ?? r.customer_phone ?? '-',
+      driverName: r.full_name ?? r.customer_name ?? (r.source === 'website' ? 'Website Buyer' : 'Profile Incomplete'),
       planName: r.plan_name,
       planCode: r.plan_code,
       orderId: r.razorpay_order_id,
@@ -826,9 +922,12 @@ export async function listPaymentsForAdmin(options: {
 export async function getPaymentDetailForAdmin(transactionId: string) {
   const res = await query<{
     id: string;
-    user_id: string;
+    user_id: string | null;
     subscription_id: string | null;
-    phone_number: string;
+    phone_number: string | null;
+    customer_phone: string | null;
+    customer_name: string | null;
+    source: string;
     full_name: string | null;
     city: string | null;
     plan_name: string;
@@ -848,13 +947,14 @@ export async function getPaymentDetailForAdmin(transactionId: string) {
     created_at: Date;
     updated_at: Date;
   }>(
-    `SELECT pt.id, pt.user_id, pt.subscription_id, u.phone_number, dp.full_name, dp.city,
+    `SELECT pt.id, pt.user_id, pt.subscription_id, u.phone_number, pt.customer_phone, pt.customer_name, pt.source,
+            dp.full_name, dp.city,
             sp.name AS plan_name, sp.code AS plan_code,
             pt.razorpay_order_id, pt.razorpay_payment_id, pt.amount_paise, pt.refunded_amount_paise,
             pt.currency, pt.status, pt.refund_status, pt.refund_id, pt.failure_reason,
             pt.verified_server_side, pt.webhook_verified, pt.paid_at, pt.created_at, pt.updated_at
      FROM payment_transactions pt
-     JOIN users u ON u.id = pt.user_id
+     LEFT JOIN users u ON u.id = pt.user_id
      LEFT JOIN driver_profiles dp ON dp.user_id = pt.user_id
      JOIN subscription_plans sp ON sp.id = pt.plan_id
      WHERE pt.id = $1
@@ -869,10 +969,10 @@ export async function getPaymentDetailForAdmin(transactionId: string) {
 
   return {
     id: r.id,
-    userId: r.user_id,
+    userId: r.user_id ?? '',
     subscriptionId: r.subscription_id,
-    phoneNumber: r.phone_number,
-    driverName: r.full_name ?? 'Profile Incomplete',
+    phoneNumber: r.phone_number ?? r.customer_phone ?? '-',
+    driverName: r.full_name ?? r.customer_name ?? (r.source === 'website' ? 'Website Buyer' : 'Profile Incomplete'),
     city: r.city ?? '-',
     planName: r.plan_name,
     planCode: r.plan_code,
@@ -906,9 +1006,67 @@ export async function listRideActivityForAdmin(options: {
   page?: number;
   limit?: number;
 }) {
-  const page = Math.max(1, options.page ?? 1);
-  const limit = Math.min(Math.max(1, options.limit ?? 25), 100);
+  const page = Number.isFinite(options.page) ? Math.max(1, Math.trunc(options.page!)) : 1;
+  const limit = Number.isFinite(options.limit)
+    ? Math.min(Math.max(1, Math.trunc(options.limit!)), 100)
+    : 30;
+  const offset = (page - 1) * limit;
 
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (options.platform && options.platform !== 'all') {
+    params.push(`%${options.platform.trim().toLowerCase()}%`);
+    conditions.push(`LOWER(ra.platform_name) LIKE $${params.length}`);
+  }
+
+  if (options.city && options.city !== 'all') {
+    params.push(options.city.trim().toLowerCase());
+    conditions.push(`LOWER(COALESCE(dp.city, '')) = $${params.length}`);
+  }
+
+  if (options.driverId && options.driverId.trim()) {
+    params.push(options.driverId.trim());
+    conditions.push(`ra.user_id = $${params.length}`);
+  }
+
+  if (options.search && options.search.trim()) {
+    params.push(`%${options.search.trim().toLowerCase()}%`);
+    const pIdx = params.length;
+    conditions.push(
+      `(LOWER(COALESCE(dp.full_name, '')) LIKE $${pIdx} OR LOWER(u.phone_number) LIKE $${pIdx} OR LOWER(ra.platform_name) LIKE $${pIdx})`
+    );
+  }
+
+  if (options.eligibility === 'eligible') {
+    conditions.push(`COALESCE(rn.is_eligible, ra.status <> 'filtered_below_min') = TRUE`);
+  } else if (options.eligibility === 'rejected') {
+    conditions.push(`COALESCE(rn.is_eligible, ra.status <> 'filtered_below_min') = FALSE`);
+  }
+
+  if (options.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(options.fromDate)) {
+    params.push(istDateStartUtc(options.fromDate).toISOString());
+    conditions.push(`ra.created_at >= $${params.length}`);
+  }
+
+  if (options.toDate && /^\d{4}-\d{2}-\d{2}$/.test(options.toDate)) {
+    params.push(istDateEndUtc(options.toDate).toISOString());
+    conditions.push(`ra.created_at <= $${params.length}`);
+  }
+
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const countRes = await query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count
+     FROM ride_activity ra
+     JOIN users u ON u.id = ra.user_id
+     LEFT JOIN driver_profiles dp ON dp.user_id = ra.user_id
+     LEFT JOIN ride_notifications rn ON rn.id = ra.notification_id
+     ${where}`,
+    params
+  );
+  const total = Number(countRes.rows[0]?.count ?? 0);
+
+  const pageParams = [...params, limit, offset];
   const res = await query<{
     id: string;
     user_id: string;
@@ -936,11 +1094,13 @@ export async function listRideActivityForAdmin(options: {
      JOIN users u ON u.id = ra.user_id
      LEFT JOIN driver_profiles dp ON dp.user_id = ra.user_id
      LEFT JOIN ride_notifications rn ON rn.id = ra.notification_id
+     ${where}
      ORDER BY ra.created_at DESC
-     LIMIT 1000`
+     LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+    pageParams
   );
 
-  let items = res.rows.map((r) => {
+  const paged = res.rows.map((r) => {
     const eligible = r.is_eligible !== null ? Boolean(r.is_eligible) : r.status !== 'filtered_below_min';
     return {
       id: r.id,
@@ -963,50 +1123,6 @@ export async function listRideActivityForAdmin(options: {
       createdAt: new Date(r.created_at).toISOString(),
     };
   });
-
-  if (options.platform && options.platform !== 'all') {
-    const p = options.platform.trim().toLowerCase();
-    items = items.filter((i) => i.platformName.toLowerCase().includes(p));
-  }
-
-  if (options.city && options.city !== 'all') {
-    const c = options.city.trim().toLowerCase();
-    items = items.filter((i) => i.city.toLowerCase() === c);
-  }
-
-  if (options.driverId && options.driverId.trim()) {
-    items = items.filter((i) => i.userId === options.driverId?.trim());
-  }
-
-  if (options.search && options.search.trim()) {
-    const q = options.search.trim().toLowerCase();
-    items = items.filter(
-      (i) =>
-        i.driverName.toLowerCase().includes(q) ||
-        i.phoneNumber.toLowerCase().includes(q) ||
-        i.platformName.toLowerCase().includes(q)
-    );
-  }
-
-  if (options.eligibility === 'eligible') {
-    items = items.filter((i) => i.isEligible);
-  } else if (options.eligibility === 'rejected') {
-    items = items.filter((i) => !i.isEligible);
-  }
-
-  if (options.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(options.fromDate)) {
-    const fromMs = istDateStartUtc(options.fromDate).getTime();
-    items = items.filter((i) => new Date(i.createdAt).getTime() >= fromMs);
-  }
-
-  if (options.toDate && /^\d{4}-\d{2}-\d{2}$/.test(options.toDate)) {
-    const toMs = istDateEndUtc(options.toDate).getTime();
-    items = items.filter((i) => new Date(i.createdAt).getTime() <= toMs);
-  }
-
-  const total = items.length;
-  const offset = (page - 1) * limit;
-  const paged = items.slice(offset, offset + limit);
 
   return {
     items: paged,

@@ -11,7 +11,10 @@ import android.text.TextUtils
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.facebook.react.bridge.Arguments
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 data class ScreenInspectionSnapshot(
     val packageName: String,
@@ -206,8 +209,11 @@ class RideAssistAccessibilityService : AccessibilityService() {
         if (pkg.isEmpty() || pkg == packageName || IGNORED_PACKAGES.contains(pkg)) return
 
         if (!RideAssistConfigStore.isAssistantActive(this)) return
+        if (!RideAssistConfigStore.isAccessibilityConsentAccepted(this)) return
         if (!RideAssistConfigStore.hasValidEntitlement(this)) return
         if (RideDetectionEngine.isEmergencyStopped() || RideAssistConfigStore.isEmergencyStopped(this)) return
+        val enabledPackages = RideAssistConfigStore.getEnabledPackages(this)
+        if (enabledPackages.isNotEmpty() && !enabledPackages.contains(pkg)) return
 
         val now = System.currentTimeMillis()
         if (pkg == lastInspectedPackage && (now - lastInspectionMs) < INSPECTION_DEBOUNCE_MS) {
@@ -262,9 +268,8 @@ class RideAssistAccessibilityService : AccessibilityService() {
         if (!result.accepted || result.duplicate) return
         val req = result.request ?: return
 
-        emitDetectedRequest(req)
-
         if (req.isEligible) {
+            emitDetectedRequest(req)
             RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.ELIGIBLE_RIDE)
             val spoken = RideDetectionEngine.formatSpokenSummary(req)
             RideAssistSpeechAndHapticManager.announceForTalkBack(this, spoken)
@@ -283,11 +288,6 @@ class RideAssistAccessibilityService : AccessibilityService() {
                 pickupInfo = req.pickupLocation,
                 dropInfo = req.destinationLocation
             )
-
-            // If user explicitly authorized automatic acceptance, plan & execute safely
-            if (RideAssistConfigStore.isAutoAcceptAuthorized(this)) {
-                requestManualOrAutoAcceptance(this, req.requestId, manualConfirm = false)
-            }
         }
     }
 
@@ -326,96 +326,27 @@ class RideAssistAccessibilityService : AccessibilityService() {
 
     private fun executeAccessibilityAcceptAndVerify(request: ActiveRideRequest) {
         cancelPendingVerification()
-        val root = try {
-            rootInActiveWindow
-        } catch (_: Exception) {
-            null
-        }
-        if (root == null) {
-            RideDetectionEngine.transitionState(
-                request.requestId,
-                RideRequestState.ACCEPTANCE_FAILED,
-                "Active window unavailable or protected; confirm manually in ride app."
-            )
-            RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.REJECTED_OR_FAILED)
-            RideAssistSpeechAndHapticManager.speak(this, "Screen is protected or unavailable. Please accept manually.")
-            RideAssistForegroundService.refreshRunningOverlay()
-            return
-        }
-
-        val acceptNode = findClickableAcceptNode(root)
-        if (acceptNode == null) {
-            RideDetectionEngine.transitionState(
-                request.requestId,
-                RideRequestState.ACCEPTANCE_FAILED,
-                "Accept button no longer visible on screen."
-            )
-            RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.REJECTED_OR_FAILED)
-            RideAssistSpeechAndHapticManager.speak(this, "Accept button not found on screen.")
-            RideAssistForegroundService.refreshRunningOverlay()
-            return
-        }
-
+        // Comply with Android Accessibility & third-party app boundaries: never simulate taps
+        // inside third-party ride apps. Open the official partner app for manual confirmation.
         RideDetectionEngine.transitionState(
             request.requestId,
-            RideRequestState.ACCEPTING,
-            "Performing accessibility click on ${request.acceptActionLabel ?: "Accept"}."
+            RideRequestState.AWAITING_CONFIRMATION,
+            "Opening ${request.platformName} for manual driver confirmation."
         )
-        val clicked = try {
-            acceptNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        RideAssistSpeechAndHapticManager.speak(
+            this,
+            "Opening ${request.platformName}. Please confirm the ride manually."
+        )
+        try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(request.packageName)
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                startActivity(launchIntent)
+            }
         } catch (_: Exception) {
-            false
+            // Ignore launch failures
         }
-
-        if (!clicked) {
-            RideDetectionEngine.transitionState(
-                request.requestId,
-                RideRequestState.ACCEPTANCE_FAILED,
-                "Accessibility click rejected by target view."
-            )
-            RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.REJECTED_OR_FAILED)
-            RideAssistSpeechAndHapticManager.speak(this, "Could not click accept button. Please confirm manually.")
-            RideAssistForegroundService.refreshRunningOverlay()
-            return
-        }
-
-        RideDetectionEngine.transitionState(
-            request.requestId,
-            RideRequestState.VERIFYING_RESULT,
-            "Verifying ride acceptance result..."
-        )
         RideAssistForegroundService.refreshRunningOverlay()
-
-        val verifyTask = Runnable {
-            pendingVerificationRunnable = null
-            val postSnapshot = inspectActiveWindow(request.packageName)
-            val evidence = PostClickScreenEvidence(
-                acceptButtonStillVisible = postSnapshot.acceptButtonVisible,
-                confirmationTextDetected = postSnapshot.confirmationTextDetected,
-                windowChangedOrDismissed = postSnapshot.packageName != request.packageName ||
-                    !postSnapshot.acceptButtonVisible,
-                errorTextDetected = postSnapshot.errorTextDetected
-            )
-            val verification = RideAcceptanceEngine.verifyAcceptanceOutcome(
-                evidence = evidence,
-                emergencyStopped = RideDetectionEngine.isEmergencyStopped() ||
-                    RideAssistConfigStore.isEmergencyStopped(this)
-            )
-            RideDetectionEngine.transitionState(
-                request.requestId,
-                verification.finalState,
-                verification.message
-            )
-            RideAssistSpeechAndHapticManager.vibrate(
-                this,
-                if (verification.verified) HapticPattern.ACCEPTED_VERIFIED else HapticPattern.REJECTED_OR_FAILED
-            )
-            RideAssistSpeechAndHapticManager.announceForTalkBack(this, verification.message)
-            RideAssistSpeechAndHapticManager.speak(this, verification.message)
-            RideAssistForegroundService.refreshRunningOverlay()
-        }
-        pendingVerificationRunnable = verifyTask
-        mainHandler.postDelayed(verifyTask, VERIFY_DELAY_MS)
     }
 
     private fun cancelPendingVerification() {
@@ -556,6 +487,10 @@ class RideAssistAccessibilityService : AccessibilityService() {
                 if (req.distanceKm != null) putDouble("estimatedDistanceKm", req.distanceKm)
                 if (req.durationMin != null) putInt("estimatedDurationMin", req.durationMin)
                 putString("dedupeKey", req.requestId)
+                val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                putString("receivedAt", isoFmt.format(Date()))
             }
             RideAssistEventBus.emit("RideAssistNotificationDetected", map)
         } catch (_: Exception) {

@@ -203,7 +203,7 @@ export const ProfileScreen: React.FC = () => {
   ];
 
   return (
-    <ScreenContainer>
+    <ScreenContainer edges={['top']}>
       <ScreenHeader title="Driver Profile" subtitle="Account, vehicles & subscription history" />
 
       {/* A. Driver Information */}

@@ -5,6 +5,12 @@ import * as couponDeliveryService from '../services/couponDeliveryService';
 import * as paymentService from '../services/paymentService';
 import * as supportService from '../services/supportService';
 
+function parseOptionalInt(value: unknown): number | undefined {
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
+}
+
 export async function getOverview(_req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = await adminService.getAdminOverview();
@@ -22,8 +28,8 @@ export async function listDrivers(req: Request, res: Response, next: NextFunctio
       vehicleType: typeof req.query.vehicleType === 'string' ? req.query.vehicleType : undefined,
       subscriptionStatus:
         typeof req.query.subscriptionStatus === 'string' ? req.query.subscriptionStatus : undefined,
-      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
-      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+      page: parseOptionalInt(req.query.page),
+      limit: parseOptionalInt(req.query.limit),
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -63,8 +69,8 @@ export async function listSubscriptions(req: Request, res: Response, next: NextF
     const data = await adminService.listSubscriptionsForAdmin({
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       planCode: typeof req.query.planCode === 'string' ? req.query.planCode : undefined,
-      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
-      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+      page: parseOptionalInt(req.query.page),
+      limit: parseOptionalInt(req.query.limit),
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -98,8 +104,8 @@ export async function listPayments(req: Request, res: Response, next: NextFuncti
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
       toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
-      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
-      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+      page: parseOptionalInt(req.query.page),
+      limit: parseOptionalInt(req.query.limit),
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -142,8 +148,8 @@ export async function listRideActivity(req: Request, res: Response, next: NextFu
       eligibility: typeof req.query.eligibility === 'string' ? req.query.eligibility : undefined,
       driverId: typeof req.query.driverId === 'string' ? req.query.driverId : undefined,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
-      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
-      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+      page: parseOptionalInt(req.query.page),
+      limit: parseOptionalInt(req.query.limit),
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -275,8 +281,8 @@ export async function listCoupons(req: Request, res: Response, next: NextFunctio
         : undefined;
     const data = await couponService.listAdminCoupons(
       {
-        page: typeof req.query.page === 'string' ? Number(req.query.page) : 1,
-        limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : 25,
+        page: parseOptionalInt(req.query.page) ?? 1,
+        limit: parseOptionalInt(req.query.limit) ?? 25,
         status,
         planCode,
         paymentId: typeof req.query.paymentId === 'string' ? req.query.paymentId : undefined,

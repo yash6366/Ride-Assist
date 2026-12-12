@@ -30,6 +30,7 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
   const ingestRideNotification = useAppStore((s) => s.ingestRideNotification);
 
   const [toggling, setToggling] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const [testFare, setTestFare] = useState('350');
   const [testSlug, setTestSlug] = useState('uber');
   const [testing, setTesting] = useState(false);
@@ -41,17 +42,28 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
   } | null>(null);
 
   const handleToggle = async () => {
+    setToggleError(null);
     setToggling(true);
     const res = await toggleAssistant(!preferences.assistantActive);
     setToggling(false);
-    if (!res.ok && res.code === 'SUBSCRIPTION_REQUIRED') {
-      navigation.navigate('SubscriptionPlans');
+    if (!res.ok) {
+      if (res.code === 'SUBSCRIPTION_REQUIRED') {
+        navigation.navigate('SubscriptionPlans');
+      } else {
+        setToggleError(res.error ?? 'Unable to update assistant state.');
+      }
     }
   };
 
   const handleTestNotification = async () => {
     const fare = Number(testFare);
-    if (!Number.isFinite(fare) || fare <= 0) return;
+    if (!Number.isFinite(fare) || fare <= 0) {
+      setTestOutcome({
+        eligible: false,
+        message: 'Enter a valid positive fare amount in ₹ to run a test alert.',
+      });
+      return;
+    }
 
     const selected = platforms.find((p) => p.slug === testSlug) ?? platforms[0];
     const platformName = selected?.name ?? 'Uber Driver';
@@ -122,6 +134,8 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
         subtitle="Permission-first companion filtering & manual handoff"
         onBack={() => navigation.goBack()}
       />
+
+      {toggleError ? <InfoBanner title="Assistant Error" description={toggleError} tone="warning" /> : null}
 
       <Card style={{ alignItems: 'center', gap: spacing.sm }}>
         <AssistantPowerButton

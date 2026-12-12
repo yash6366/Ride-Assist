@@ -12,6 +12,7 @@ import {
   RefreshSessionInput,
 } from '../models/authSchemas';
 import * as authService from '../services/authService';
+import { env } from '../config/env';
 import {
   clearAdminRefreshCookie,
   getAdminRefreshCookie,
@@ -79,10 +80,31 @@ export async function changeDriverPin(req: Request, res: Response, next: NextFun
   }
 }
 
+export async function upgradeGuest(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const body = req.body as DriverPinRegisterInput;
+    const data = await authService.upgradeGuestAccount(req.user!.id, body.phoneNumber, body.pin);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function refreshSession(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const body = (req.body ?? {}) as RefreshSessionInput;
     const cookieToken = getAdminRefreshCookie(req);
+    if (cookieToken && body.refreshToken) {
+      throw new AppError(
+        'Cannot supply both cookie and body refresh tokens in the same request.',
+        400,
+        'AMBIGUOUS_REFRESH_REQUEST'
+      );
+    }
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (cookieToken && origin && !env.CORS_ALLOWED_ORIGINS.includes(origin)) {
+      throw new AppError('Origin is not allowed for cookie session refresh.', 403, 'CSRF_ORIGIN_DENIED');
+    }
     const token = body.refreshToken || cookieToken;
     if (!token) {
       throw new AppError('Refresh token is required.', 401, 'REFRESH_TOKEN_MISSING');
@@ -102,7 +124,7 @@ export async function refreshSession(req: Request, res: Response, next: NextFunc
     }
     res.json({ success: true, data });
   } catch (err) {
-    if (getAdminRefreshCookie(req)) {
+    if (getAdminRefreshCookie(req) && err instanceof AppError && err.statusCode === 401) {
       clearAdminRefreshCookie(res);
     }
     next(err);

@@ -65,6 +65,8 @@ export function formatVehicleLabel(vehicleType: string): string {
       return 'Cab SUV';
     case 'ev':
       return 'Electric Vehicle';
+    case 'other':
+      return 'Other';
     default:
       return vehicleType === '-' ? '—' : vehicleType;
   }

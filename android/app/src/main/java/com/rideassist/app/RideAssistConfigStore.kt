@@ -687,19 +687,6 @@ object RideAssistConfigStore {
             }
         }
 
-        // First 24 hours complimentary access (works without restriction before asking for a subscription)
-        if (isWithinFirst24Hours(context)) {
-            return true
-        }
-
-        // Fallback when public key is not pinned in debug builds and backend lease has active access
-        if (pinnedPublicKeySpkiBase64.isBlank() && p.getBoolean(KEY_ENT_ACCESS, false)) {
-            val status = p.getString(KEY_ENT_STATUS, "") ?: ""
-            if (status == "active" || status == "trial") {
-                return true
-            }
-        }
-
         return false
     }
 }

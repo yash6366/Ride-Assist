@@ -117,7 +117,7 @@ export const SubscriptionPlansScreen: React.FC = () => {
   const showCurrentPlan = Boolean(subscription && !isTrial);
 
   return (
-    <ScreenContainer>
+    <ScreenContainer edges={['top']}>
       <ScreenHeader
         title="Choose Your RideAssist Plan"
         subtitle="Purchase on the RideAssist website • Activate with a 6-digit coupon"

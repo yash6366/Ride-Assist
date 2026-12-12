@@ -116,7 +116,7 @@ object AuthorizedPlatformBoundary {
         PlatformCapabilitySpec(
             platformSlug = "porter",
             displayName = "Porter Partner",
-            packageNames = listOf("com.porter.driver"),
+            packageNames = listOf("com.theporter.android.driverapp"),
             supportsNotificationDetection = true,
             supportsOfficialApi = false,
             supportsAuthorizedAcceptance = false,

@@ -29,7 +29,10 @@ export const PrivacyPolicyScreen: React.FC<Props> = ({ navigation }) => {
         <Text style={[typography.body, { color: palette.textSecondary }]}>
           Android Notification Listener access is strictly limited to ride-hailing apps you enable.
           RideAssist never reads personal messages, OTPs, banking alerts, or unrelated notifications.
-          You can revoke overlay or notification permissions anytime in Android System Settings.
+          Optional location permission is used only for route matching, optional microphone permission
+          only for spoken ride-alert confirmation, and any optional Accessibility alerts strictly
+          announce eligible rides without simulating taps. You can revoke permissions anytime in
+          Android System Settings.
         </Text>
 
         <Text style={[typography.h3, { color: palette.textPrimary }]}>3. Security & Account Deletion</Text>

@@ -7,6 +7,7 @@ import {
   getRazorpayWebhookSecret,
 } from '../config/razorpay';
 import { decryptCouponCode, hmacSha256, sha256Hex, timingSafeEqualHex } from '../utils/crypto';
+import { withDistributedLock } from '../utils/distributedLock';
 import { AppError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { issueCouponForVerifiedPaymentInTx } from './couponService';
@@ -71,25 +72,9 @@ async function recordPaymentAudit(entry: PaymentAuditEntry, executor?: QueryExec
   }
 }
 
-// Per-order / per-transaction mutex to serialize concurrent payment verification, webhook & refund transitions
-const paymentLocks = new Map<string, Promise<unknown>>();
+// Per-order / per-transaction distributed mutex (Redis SET NX PX + local fallback)
 async function withPaymentLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = paymentLocks.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.then(() => current);
-  paymentLocks.set(key, chained);
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (paymentLocks.get(key) === chained) {
-      paymentLocks.delete(key);
-    }
-  }
+  return withDistributedLock(`payment:${key}`, fn);
 }
 
 export function computeRazorpayOrderSignature(
@@ -142,6 +127,22 @@ export async function createPaymentOrder(
       'CONSENT_REQUIRED'
     );
   }
+  if (input.idempotencyKey) {
+    return withPaymentLock(`app_idem:${userId}:${input.idempotencyKey}`, () =>
+      executeCreatePaymentOrder(userId, input)
+    );
+  }
+  return executeCreatePaymentOrder(userId, input);
+}
+
+async function executeCreatePaymentOrder(
+  userId: string,
+  input: {
+    planCode: 'monthly_199' | 'yearly_1999';
+    explicitConsent: boolean;
+    idempotencyKey?: string;
+  }
+) {
 
   // Idempotency check: reuse existing pending order for the same user + idempotencyKey
   if (input.idempotencyKey) {
@@ -358,7 +359,20 @@ export async function verifyAndCapturePayment(
     throw new AppError('Payment signature verification failed.', 400, 'INVALID_SIGNATURE');
   }
 
-  // 2. Pre-check order ownership, replay-after-refund, and duplicate payment IDs
+  // 2. Serialize order verification, Razorpay fetch/capture, and DB activation under distributed order lock
+  return withPaymentLock(`order:${payload.razorpayOrderId}`, () =>
+    executeVerifyAndCapturePayment(userId, payload)
+  );
+}
+
+async function executeVerifyAndCapturePayment(
+  userId: string,
+  payload: {
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+  }
+) {
   const txLookup = await query<{
     id: string;
     user_id: string;
@@ -464,10 +478,9 @@ export async function verifyAndCapturePayment(
     );
   }
 
-  // 4. Atomically capture transaction and activate paid subscription (serialized with webhooks)
+  // 4. Atomically capture transaction and activate paid subscription (already inside order lock)
   const forUpdateClause = isUsingInMemoryDb() ? '' : ' FOR UPDATE';
-  const activated = await withPaymentLock(`order:${payload.razorpayOrderId}`, () =>
-    withTransaction(async (client) => {
+  const activated = await withTransaction(async (client) => {
       const freshRes = await client.query<{ status: string; subscription_id: string | null }>(
         `SELECT status, subscription_id FROM payment_transactions WHERE id = $1 LIMIT 1${forUpdateClause}`,
         [tx.id]
@@ -527,8 +540,7 @@ export async function verifyAndCapturePayment(
       );
 
       return { subscriptionId: subActivation.subscriptionId, alreadyProcessed: false };
-    }, { userId, role: 'system_auth' })
-  );
+    }, { userId, role: 'system_auth' });
 
   const authoritativeSub = await getAuthoritativeSubscription(userId);
 
@@ -728,6 +740,18 @@ export async function initiateAdminRefund(
     }
 
     const finalized = await withTransaction(async (client) => {
+      const freshTxRes = await client.query<{
+        user_id: string | null;
+        subscription_id: string | null;
+        refunded_amount_paise: number;
+        status: string;
+      }>(
+        `SELECT user_id, subscription_id, refunded_amount_paise, status
+         FROM payment_transactions WHERE id = $1 LIMIT 1${forUpdateClause}`,
+        [tx.id]
+      );
+      const freshTx = freshTxRes.rows[0] ?? tx;
+
       await client.query(
         `UPDATE payment_refunds
          SET razorpay_refund_id = $1, status = 'processed', updated_at = NOW()
@@ -743,7 +767,7 @@ export async function initiateAdminRefund(
       );
       const totalRefunded = Math.min(
         Number(tx.amount_paise),
-        Math.max(Number(tx.refunded_amount_paise) + refundAmount, Number(processedSumRes.rows[0]?.total ?? 0))
+        Math.max(Number(freshTx.refunded_amount_paise) + refundAmount, Number(processedSumRes.rows[0]?.total ?? 0))
       );
       const isFullRefund = totalRefunded >= Number(tx.amount_paise);
 
@@ -759,8 +783,8 @@ export async function initiateAdminRefund(
       );
 
       if (isFullRefund) {
-        if (tx.user_id) {
-          await revokeSubscriptionForRefundInTx(client, tx.user_id, tx.subscription_id, reason);
+        if (freshTx.user_id) {
+          await revokeSubscriptionForRefundInTx(client, freshTx.user_id, freshTx.subscription_id, reason);
         }
         await client.query(
           `UPDATE subscription_coupons
@@ -768,7 +792,7 @@ export async function initiateAdminRefund(
                revoked_at = NOW(),
                revoked_by = $1,
                revocation_reason = $2
-           WHERE payment_transaction_id = $3 AND coupon_status = 'ACTIVE'`,
+           WHERE payment_transaction_id = $3 AND coupon_status IN ('ACTIVE', 'REDEEMED')`,
           [actorAdminId ?? null, reason, tx.id]
         );
       }
@@ -776,12 +800,12 @@ export async function initiateAdminRefund(
       await recordPaymentAudit(
         {
           transactionId: tx.id,
-          userId: tx.user_id,
+          userId: freshTx.user_id,
           razorpayPaymentId: tx.razorpay_payment_id,
           eventType: 'refund_processed',
           actorType: actorAdminId ? 'admin' : 'system',
           actorId: actorAdminId ?? null,
-          previousStatus: tx.status,
+          previousStatus: freshTx.status,
           newStatus: isFullRefund ? 'refunded' : 'partially_refunded',
           amountPaise: refundAmount,
           details: { refundId: refund.id, totalRefundedPaise: totalRefunded, isFullRefund, reason },
@@ -1166,7 +1190,7 @@ export async function handleRazorpayWebhook(
                  SET coupon_status = 'REVOKED',
                      revoked_at = NOW(),
                      revocation_reason = $1
-                 WHERE payment_transaction_id = $2 AND coupon_status = 'ACTIVE'`,
+                 WHERE payment_transaction_id = $2 AND coupon_status IN ('ACTIVE', 'REDEEMED')`,
                 [`Full refund processed (${refundEntity.id ?? 'webhook'})`, tx.id]
               );
             }
@@ -1349,6 +1373,21 @@ export async function createWebsitePaymentOrder(input: {
   idempotencyKey?: string;
 }) {
   if (input.idempotencyKey) {
+    return withPaymentLock(`website_idem:${input.idempotencyKey}`, () =>
+      executeCreateWebsitePaymentOrder(input)
+    );
+  }
+  return executeCreateWebsitePaymentOrder(input);
+}
+
+async function executeCreateWebsitePaymentOrder(input: {
+  planCode: 'monthly_199' | 'yearly_1999';
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  idempotencyKey?: string;
+}) {
+  if (input.idempotencyKey) {
     const existing = await query<{
       id: string;
       razorpay_order_id: string;
@@ -1513,6 +1552,16 @@ export async function verifyWebsitePaymentAndIssueCoupon(payload: {
     throw new AppError('Payment signature verification failed.', 400, 'INVALID_SIGNATURE');
   }
 
+  return withPaymentLock(`order:${payload.razorpayOrderId}`, () =>
+    executeVerifyWebsitePaymentAndIssueCoupon(payload)
+  );
+}
+
+async function executeVerifyWebsitePaymentAndIssueCoupon(payload: {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+}) {
   const txLookup = await query<{
     id: string;
     plan_id: string;
@@ -1611,8 +1660,7 @@ export async function verifyWebsitePaymentAndIssueCoupon(payload: {
   }
 
   const forUpdateClause = isUsingInMemoryDb() ? '' : ' FOR UPDATE';
-  const result = await withPaymentLock(`order:${payload.razorpayOrderId}`, () =>
-    withTransaction(async (client) => {
+  const result = await withTransaction(async (client) => {
       const freshRes = await client.query<{ status: string }>(
         `SELECT status FROM payment_transactions WHERE id = $1 LIMIT 1${forUpdateClause}`,
         [tx.id]
@@ -1664,8 +1712,7 @@ export async function verifyWebsitePaymentAndIssueCoupon(payload: {
       });
 
       return issued;
-    }, { role: 'system_auth' })
-  );
+    }, { role: 'system_auth' });
 
   // Send the code to the buyer (and a copy to admins) over WhatsApp without delaying this response
   queueCouponDelivery(result.couponId);

@@ -180,9 +180,10 @@ export async function deliverCouponCode(
   let buyerResult: WhatsappSendResult | null = null;
 
   if (!buyerPhone) {
+    const recipientKey = (coupon.customer_phone ?? 'none').slice(0, 32);
     buyerResult = { status: 'failed', provider: env.WHATSAPP_PROVIDER, error: 'Buyer has no valid WhatsApp number.' };
-    if (triggeredBy !== 'system' || !(await hasPriorAttempt(couponId, 'buyer', coupon.customer_phone ?? 'none'))) {
-      await recordAttempt(couponId, 'buyer', coupon.customer_phone ?? 'none', buyerResult, triggeredBy);
+    if (triggeredBy !== 'system' || !(await hasPriorAttempt(couponId, 'buyer', recipientKey))) {
+      await recordAttempt(couponId, 'buyer', recipientKey, buyerResult, triggeredBy);
     }
   } else if (triggeredBy !== 'system' || !(await hasPriorAttempt(couponId, 'buyer', buyerPhone))) {
     buyerResult = await sendWhatsappMessage(buyerMessage(coupon, code, buyerPhone));

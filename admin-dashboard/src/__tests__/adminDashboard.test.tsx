@@ -20,6 +20,7 @@ vi.mock('../services/adminApi', async (importOriginal) => {
       logout: vi.fn(),
       getOverview: vi.fn(),
       listDrivers: vi.fn(),
+      listSubscriptions: vi.fn(),
       listAdminUsers: vi.fn(),
       getPaymentDetail: vi.fn(),
     },
@@ -241,5 +242,38 @@ describe('RideAssist Admin Dashboard — Auth, RBAC, XSS, Responsive & API Integ
     await user.click(openMenuBtn);
     const closeMenuBtn = screen.getByRole('button', { name: /Close navigation menu/i });
     await user.click(closeMenuBtn);
+  });
+
+  it('Renders SubscriptionsPage with trial status filter without coercing trial to active (NEW-16)', async () => {
+    const superAdmin: AdminUser = {
+      id: 'adm-super',
+      email: 'super@rideassist.in',
+      role: 'super_admin',
+    };
+    vi.mocked(adminApi.listSubscriptions).mockResolvedValueOnce({
+      items: [
+        {
+          id: 'sub-trial-1',
+          userId: 'drv-1',
+          driverName: 'Trial Driver',
+          phoneNumber: '+919876543210',
+          planCode: 'free_trial_7d',
+          planName: '7-Day Free Trial',
+          priceInr: 0,
+          status: 'trial',
+          isTrial: true,
+          autoRenew: false,
+          paymentStatus: 'trial',
+          startsAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 86400000).toISOString(),
+          revokedReason: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 1, hasMore: false },
+    });
+
+    renderAdminApp(['/subscriptions?status=trial'], superAdmin);
+    expect(await screen.findByText('Trial Driver')).toBeInTheDocument();
   });
 });

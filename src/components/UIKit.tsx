@@ -42,10 +42,11 @@ export const ScreenContainer: React.FC<{
   scroll?: boolean;
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
-}> = ({ children, scroll = true, style, contentStyle }) => {
+  edges?: Array<'top' | 'bottom' | 'left' | 'right'>;
+}> = ({ children, scroll = true, style, contentStyle, edges = ['top', 'bottom'] }) => {
   const { palette } = useTheme();
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: palette.background }, style]} edges={['top']}>
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: palette.background }, style]} edges={edges}>
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}

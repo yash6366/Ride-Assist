@@ -14,7 +14,10 @@ export type RazorpayOptions = {
 
 declare global {
   interface Window {
-    Razorpay?: new (options: RazorpayOptions) => { open(): void }
+    Razorpay?: new (options: RazorpayOptions) => {
+      open(): void
+      on?: (event: string, handler: (response: { error?: { description?: string } }) => void) => void
+    }
   }
 }
 

@@ -43,6 +43,7 @@ async function createPool(): Promise<Pool> {
     max: 20,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
+    statement_timeout: 30000,
   });
 
   realPool.on('error', (err) => {
@@ -90,7 +91,7 @@ export async function withTransaction<T>(
     await client.query('COMMIT');
     return result;
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
     client.release();
@@ -139,6 +140,7 @@ export const EXPECTED_IN_MEMORY_MIGRATIONS = [
   '023_coupon_whatsapp_notifications.sql',
   '025_admin_test_coupons_inmemory_compat.sql',
   '025_admin_test_coupons.sql',
+  '026_audit_hardening_indexes.sql',
 ] as const;
 
 export const EXPECTED_POSTGRES_MIGRATIONS = [
@@ -167,6 +169,8 @@ export const EXPECTED_POSTGRES_MIGRATIONS = [
   '023_coupon_whatsapp_notifications.sql',
   '024_rls_coupon_whatsapp_notifications.sql',
   '025_admin_test_coupons.sql',
+  '026_audit_hardening_indexes.sql',
+  '027_rls_audit_hardening.sql',
 ] as const;
 
 export async function runMigrations(): Promise<string[]> {
@@ -288,6 +292,9 @@ export async function ensureDatabaseReady(): Promise<void> {
         `SELECT id FROM users WHERE role = 'super_admin' AND deleted_at IS NULL LIMIT 1`
       );
       if (existingSuperAdmin.rows.length === 0) {
+        if (env.NODE_ENV !== 'test' && env.INITIAL_ADMIN_PASSWORD.length < 10) {
+          throw new Error('INITIAL_ADMIN_PASSWORD must be at least 10 characters.');
+        }
         const passwordHash = await hashPassword(env.INITIAL_ADMIN_PASSWORD);
         await query(
           `INSERT INTO users (phone_number, phone_hash, email, password_hash, role, is_phone_verified, is_active)

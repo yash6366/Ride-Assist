@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Eye, Ban, FlaskConical, MessageCircle, X } from 'lucide-react';
 import {
   EmptyState,
@@ -28,7 +28,9 @@ export const CouponsPage: React.FC = () => {
 
   const [status, setStatus] = useState('all');
   const [planCode, setPlanCode] = useState('all');
+  const [paymentIdInput, setPaymentIdInput] = useState('');
   const [paymentId, setPaymentId] = useState('');
+  const loadSeqRef = useRef(0);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
@@ -50,7 +52,33 @@ export const CouponsPage: React.FC = () => {
   const [revoking, setRevoking] = useState(false);
   const [copyingId, setCopyingId] = useState<string | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setPaymentId(paymentIdInput);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [paymentIdInput]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (revokeTarget && !revoking) {
+        setRevokeTarget(null);
+        setRevokeReason('');
+      } else if (testOpen && !testGenerating) {
+        setTestOpen(false);
+        setTestResult(null);
+      } else if (detail && !detailLoading) {
+        setDetail(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [detail, detailLoading, revokeTarget, revoking, testGenerating, testOpen]);
+
   const loadCoupons = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -63,12 +91,16 @@ export const CouponsPage: React.FC = () => {
         page,
         limit: 20,
       });
+      if (seq !== loadSeqRef.current) return;
       setItems(res.items);
       setPagination(res.pagination);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(extractApiErrorMessage(err, 'Failed to load subscription coupons.'));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [fromDate, page, paymentId, planCode, status, toDate]);
 
@@ -84,9 +116,11 @@ export const CouponsPage: React.FC = () => {
     setCopyingId(coupon.id);
     try {
       const res = await adminApi.revealCouponCode(coupon.id);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(res.couponCode);
+      if (!navigator.clipboard?.writeText) {
+        showToast('Clipboard access unavailable in this browser.', 'error');
+        return;
       }
+      await navigator.clipboard.writeText(res.couponCode);
       showToast('Coupon copied successfully.', 'success');
     } catch (err) {
       showToast(extractApiErrorMessage(err, 'Unable to copy coupon code.'), 'error');
@@ -242,10 +276,9 @@ export const CouponsPage: React.FC = () => {
           <input
             type="text"
             placeholder="pay_... or order_..."
-            value={paymentId}
+            value={paymentIdInput}
             onChange={(e) => {
-              setPaymentId(e.target.value);
-              setPage(1);
+              setPaymentIdInput(e.target.value);
             }}
             className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-navy-950 dark:text-slate-100"
           />
@@ -443,7 +476,12 @@ export const CouponsPage: React.FC = () => {
 
       {/* Detail Modal */}
       {(detail || detailLoading) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Subscription Coupon Details"
+        >
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-900">
             <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -451,6 +489,7 @@ export const CouponsPage: React.FC = () => {
               </h2>
               <button
                 type="button"
+                aria-label="Close"
                 onClick={() => setDetail(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-navy-800"
               >
@@ -628,7 +667,12 @@ export const CouponsPage: React.FC = () => {
 
       {/* Generate Test Coupon Modal (Razorpay test phase) */}
       {testOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Generate Test Coupon"
+        >
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-900">
             <div className="flex items-start justify-between">
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">Generate Test Coupon</h2>
@@ -659,9 +703,13 @@ export const CouponsPage: React.FC = () => {
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(testResult.couponCode);
-                      showToast('Test coupon copied.', 'success');
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(testResult.couponCode);
+                        showToast('Test coupon copied.', 'success');
+                      } catch {
+                        showToast('Clipboard blocked. Please copy the code manually.', 'error');
+                      }
                     }}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
                   >
@@ -739,7 +787,12 @@ export const CouponsPage: React.FC = () => {
 
       {/* Revoke Modal */}
       {revokeTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Revoke Unused Coupon"
+        >
           <form
             onSubmit={handleRevokeSubmit}
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-900"

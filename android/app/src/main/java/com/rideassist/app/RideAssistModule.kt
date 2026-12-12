@@ -563,10 +563,22 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         }
         val lockscreenPrivacy = !config.hasKey("lockscreenPrivacyMode") || config.getBoolean("lockscreenPrivacyMode")
         val diagnosticMode = config.hasKey("diagnosticModeEnabled") && config.getBoolean("diagnosticModeEnabled")
-        val autoAcceptAuthorized = config.hasKey("autoAcceptAuthorized") && config.getBoolean("autoAcceptAuthorized")
+        val autoAcceptAuthorized = if (config.hasKey("autoAcceptAuthorized")) {
+            config.getBoolean("autoAcceptAuthorized")
+        } else {
+            RideAssistConfigStore.isAutoAcceptAuthorized(reactContext)
+        }
         val voiceAnnouncementsEnabled = !config.hasKey("voiceAnnouncementsEnabled") || config.getBoolean("voiceAnnouncementsEnabled")
-        val voiceConfirmationEnabled = config.hasKey("voiceConfirmationEnabled") && config.getBoolean("voiceConfirmationEnabled")
-        val accessibilityConsentAccepted = config.hasKey("accessibilityConsentAccepted") && config.getBoolean("accessibilityConsentAccepted")
+        val voiceConfirmationEnabled = if (config.hasKey("voiceConfirmationEnabled")) {
+            config.getBoolean("voiceConfirmationEnabled")
+        } else {
+            RideAssistConfigStore.isVoiceConfirmationEnabled(reactContext)
+        }
+        val accessibilityConsentAccepted = if (config.hasKey("accessibilityConsentAccepted")) {
+            config.getBoolean("accessibilityConsentAccepted")
+        } else {
+            RideAssistConfigStore.isAccessibilityConsentAccepted(reactContext)
+        }
 
         val packages = mutableSetOf<String>()
         if (config.hasKey("enabledPackages") && !config.isNull("enabledPackages")) {

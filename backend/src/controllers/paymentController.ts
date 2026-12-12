@@ -45,8 +45,10 @@ export async function recordFailure(req: Request, res: Response, next: NextFunct
 
 export async function getPaymentHistory(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const page = typeof req.query.page === 'string' ? Number(req.query.page) : 1;
-    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+    const rawPage = typeof req.query.page === 'string' ? Number(req.query.page) : 1;
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(Math.trunc(rawLimit), 100) : 20;
     const data = await paymentService.getDriverPaymentHistory(req.user!.id, page, limit);
     res.json({ success: true, data });
   } catch (err) {

@@ -7,6 +7,7 @@ import {
   maskCouponCode,
 } from '../utils/crypto';
 import { AppError } from '../utils/errors';
+import { withDistributedLock } from '../utils/distributedLock';
 import { env } from '../config/env';
 import { logger } from '../utils/logger';
 import { listCouponDeliveries } from './couponDeliveryService';
@@ -17,25 +18,9 @@ import {
 
 export type CouponStatus = 'ACTIVE' | 'REDEEMED' | 'EXPIRED' | 'REVOKED';
 
-// Per-coupon mutex to serialize concurrent redemption attempts in both PostgreSQL and pg-mem
-const couponLocks = new Map<string, Promise<unknown>>();
+// Per-coupon / per-user distributed mutex
 async function withCouponLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = couponLocks.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.then(() => current);
-  couponLocks.set(key, chained);
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (couponLocks.get(key) === chained) {
-      couponLocks.delete(key);
-    }
-  }
+  return withDistributedLock(`coupon:${key}`, fn);
 }
 
 export interface IssueCouponInput {
@@ -174,8 +159,9 @@ export async function redeemCouponForUser(userId: string, rawCouponCode: string)
   const codeHash = hashCouponCode(couponCode);
   const forUpdateClause = isUsingInMemoryDb() ? '' : ' FOR UPDATE';
 
-  const redemption = await withCouponLock(`coupon:${codeHash}`, () =>
-    withTransaction(async (client) => {
+  const redemption = await withCouponLock(`user:${userId}`, () =>
+    withCouponLock(`coupon:${codeHash}`, () =>
+      withTransaction(async (client) => {
       const clockRes = await client.query<{ server_now: Date }>('SELECT NOW() AS server_now');
       const serverNow = new Date(clockRes.rows[0].server_now);
       const serverNowMs = serverNow.getTime();
@@ -303,6 +289,7 @@ export async function redeemCouponForUser(userId: string, rawCouponCode: string)
         ...activated,
       };
     }, { userId, role: 'system_auth' })
+    )
   );
 
   const authoritativeSubscription = await getAuthoritativeSubscription(userId);
@@ -351,8 +338,10 @@ export async function listAdminCoupons(
   filters: AdminCouponListFilters,
   actorRole: 'admin' | 'super_admin'
 ) {
-  const safePage = Math.max(1, filters.page ?? 1);
-  const safeLimit = Math.min(Math.max(1, filters.limit ?? 25), 100);
+  const safePage = Number.isFinite(filters.page) ? Math.max(1, Math.trunc(filters.page!)) : 1;
+  const safeLimit = Number.isFinite(filters.limit)
+    ? Math.min(Math.max(1, Math.trunc(filters.limit!)), 100)
+    : 25;
   const offset = (safePage - 1) * safeLimit;
 
   const conditions: string[] = [];

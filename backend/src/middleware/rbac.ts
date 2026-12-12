@@ -15,3 +15,21 @@ export function requireRole(...allowedRoles: UserRole[]) {
     next();
   };
 }
+
+export function requireRegisteredDriver(req: Request, _res: Response, next: NextFunction): void {
+  if (!req.user) {
+    next(new AppError('Authentication required.', 401, 'UNAUTHORIZED'));
+    return;
+  }
+  if (req.user.isGuest) {
+    next(
+      new AppError(
+        'Guest accounts cannot perform this action. Please register with a mobile number and 4-digit PIN.',
+        403,
+        'GUEST_ACCOUNT_RESTRICTED'
+      )
+    );
+    return;
+  }
+  next();
+}

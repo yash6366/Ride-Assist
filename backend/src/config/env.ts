@@ -292,6 +292,9 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
       throw new Error('ENTITLEMENT_SIGNING_SECRET must be distinct from JWT secrets.');
     }
     if (d.NODE_ENV === 'production') {
+      if (!d.DB_SSL) {
+        throw new Error('DB_SSL=true is required in production.');
+      }
       if (!d.RAZORPAY_KEY_ID || !d.RAZORPAY_KEY_SECRET || !d.RAZORPAY_WEBHOOK_SECRET) {
         throw new Error('RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET are required in production.');
       }

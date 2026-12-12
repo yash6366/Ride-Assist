@@ -28,18 +28,31 @@ async function start(): Promise<void> {
     });
   });
 
-  const shutdown = async () => {
-    server.close();
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('Shutting down RideAssist Backend API', { signal });
+    const forceTimer = setTimeout(() => {
+      logger.error('Forced exit after graceful shutdown timeout');
+      process.exit(1);
+    }, 10000);
+    forceTimer.unref();
+
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
     await closeRateLimitStore();
     await closeDatabasePool();
+    clearTimeout(forceTimer);
     process.exit(0);
   };
 
   process.on('SIGTERM', () => {
-    void shutdown();
+    void shutdown('SIGTERM');
   });
   process.on('SIGINT', () => {
-    void shutdown();
+    void shutdown('SIGINT');
   });
 }
 

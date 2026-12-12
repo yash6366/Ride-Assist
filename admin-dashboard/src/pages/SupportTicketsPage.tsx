@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Mail, MessageSquare, Send, Smartphone } from 'lucide-react';
 import {
   EmptyState,
@@ -23,28 +23,30 @@ export const SupportTicketsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const loadTickets = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const list = await adminApi.listSupportTickets(statusFilter);
+      if (seq !== loadSeqRef.current) return;
       setTickets(list);
-      if (selected) {
-        const refreshed = list.find((t) => t.id === selected.id) ?? null;
-        setSelected(refreshed);
-      }
+      setSelected((prev) => (prev ? (list.find((t) => t.id === prev.id) ?? null) : null));
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(extractApiErrorMessage(err, 'Failed to load support tickets.'));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selected, statusFilter]);
+  }, [statusFilter]);
 
   useEffect(() => {
     void loadTickets();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter]);
+  }, [loadTickets]);
 
   const selectTicket = (ticket: AdminSupportTicketItem) => {
     setSelected(ticket);

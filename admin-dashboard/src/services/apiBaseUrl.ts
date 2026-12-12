@@ -30,7 +30,12 @@ export function resolveAdminApiBaseUrl(options: {
 
   const isAbsolute = /^https?:\/\//i.test(raw);
   if (options.isProd && isAbsolute && !options.allowDirect && options.currentOrigin) {
-    const configuredOrigin = new URL(raw).origin;
+    let configuredOrigin: string | null = null;
+    try {
+      configuredOrigin = new URL(raw).origin;
+    } catch {
+      return { baseUrl: API_VERSION_PREFIX };
+    }
     if (configuredOrigin !== options.currentOrigin) {
       return {
         baseUrl: API_VERSION_PREFIX,

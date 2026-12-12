@@ -62,7 +62,7 @@ export const AdminLayout: React.FC = () => {
       {/* Mobile Backdrop */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-30 bg-navy-950/60 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-30 bg-navy-950/60 backdrop-blur-sm lg:hidden"
           onClick={() => setSidebarOpen(false)}
           aria-hidden="true"
         />

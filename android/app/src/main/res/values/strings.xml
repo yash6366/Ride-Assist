@@ -2,5 +2,5 @@
     <string name="app_name">RideAssist</string>
     <string name="notification_listener_label">RideAssist Companion Fare Filter</string>
     <string name="accessibility_service_label">RideAssist Accessibility Assistant</string>
-    <string name="accessibility_service_description">Reads visible ride-request details (fare, pickup, drop-off, distance) and available acceptance buttons on your screen to announce rides aloud, provide TalkBack/haptic feedback, and perform user-authorized or voice-confirmed ride acceptance. Never bypasses protected screens or security controls.</string>
+    <string name="accessibility_service_description">Optional accessibility helper that announces eligible ride alerts aloud via TalkBack/speech and opens your chosen ride app for manual confirmation. Never simulates taps or automatically accepts rides.</string>
 </resources>

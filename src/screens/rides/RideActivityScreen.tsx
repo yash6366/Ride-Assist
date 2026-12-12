@@ -7,6 +7,7 @@ import {
   Badge,
   Card,
   EmptyState,
+  InfoBanner,
   PrimaryButton,
   ScreenContainer,
   ScreenHeader,
@@ -49,6 +50,7 @@ export const RideActivityScreen: React.FC = () => {
   const [minScoreFilter, setMinScoreFilter] = useState<string>('');
   const [minFareFilter, setMinFareFilter] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const visibleItems =
     filter === 'all' ? recentActivity : recentActivity.filter((i) => i.status === filter);
@@ -68,8 +70,11 @@ export const RideActivityScreen: React.FC = () => {
     status: 'opened_in_app' | 'driver_marked_completed' | 'driver_dismissed'
   ) => {
     setBusyId(id);
+    setActionError(null);
     try {
       await markActivityStatus(id, status);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update ride activity.');
     } finally {
       setBusyId(null);
     }
@@ -87,6 +92,8 @@ export const RideActivityScreen: React.FC = () => {
           </TouchableOpacity>
         }
       />
+
+      {actionError ? <InfoBanner title="Update Failed" description={actionError} tone="warning" /> : null}
 
       {!subscription?.hasAccess ? (
         <EmptyState

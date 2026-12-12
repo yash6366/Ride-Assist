@@ -76,10 +76,20 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     void refreshPermissions();
   }, [refreshPermissions]);
 
-  // Keep fare input synchronized when adjusted externally from the Floating Window (-₹50/+₹50)
+  // Keep form fields synchronized when preferences load or change externally
   useEffect(() => {
     setAmountInput(String(preferences.minimumFareInr));
-  }, [preferences.minimumFareInr]);
+    setMaxFareInput(preferences.maximumFareInr ? String(preferences.maximumFareInr) : '');
+    setComparisonMethod(preferences.fareComparisonMethod);
+    setDelaySeconds(preferences.notificationDelaySeconds);
+    setLocationEnabled(preferences.locationFilterEnabled);
+    setFromLocation(preferences.fromLocation ?? '');
+    setToLocation(preferences.toLocation ?? '');
+    setMinFarePerKmInput(preferences.minimumFarePerKmInr ? String(preferences.minimumFarePerKmInr) : '');
+    setMaxDistanceInput(preferences.maxDistanceKm ? String(preferences.maxDistanceKm) : '');
+    setMaxDurationInput(preferences.maxDurationMin ? String(preferences.maxDurationMin) : '');
+    setMinScoreInput(String(preferences.minimumOpportunityScore ?? 0));
+  }, [preferences]);
 
   const parsedFare = Number(amountInput);
   const previewFare = Number.isFinite(parsedFare) && parsedFare > 0 ? Math.round(parsedFare) : 0;
@@ -98,6 +108,18 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     }
     if (locationEnabled && !fromLocation.trim() && !toLocation.trim()) {
       return 'Enter a Pickup (From) or Destination (To) location, or turn off Location Filtering.';
+    }
+    const minPerKmVal = minFarePerKmInput.trim() ? Number(minFarePerKmInput.trim()) : null;
+    if (minPerKmVal !== null && (!Number.isFinite(minPerKmVal) || minPerKmVal < 1 || minPerKmVal > 500)) {
+      return 'Minimum fare per km must be between ₹1 and ₹500.';
+    }
+    const maxDistVal = maxDistanceInput.trim() ? Number(maxDistanceInput.trim()) : null;
+    if (maxDistVal !== null && (!Number.isFinite(maxDistVal) || maxDistVal < 0.5 || maxDistVal > 500)) {
+      return 'Maximum distance must be between 0.5 and 500 km.';
+    }
+    const maxDurVal = maxDurationInput.trim() ? Number(maxDurationInput.trim()) : null;
+    if (maxDurVal !== null && (!Number.isFinite(maxDurVal) || maxDurVal < 1 || maxDurVal > 720)) {
+      return 'Maximum duration must be between 1 and 720 minutes.';
     }
     return null;
   };
@@ -776,7 +798,9 @@ const styles = StyleSheet.create({
   fareInput: { flex: 1, fontSize: 22, fontWeight: '700', paddingHorizontal: spacing.md, paddingVertical: 12 },
   presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   presetBtn: {
-    width: '23%',
+    flexBasis: '22%',
+    flexGrow: 1,
+    minWidth: 72,
     paddingVertical: 11,
     borderRadius: radius.md,
     borderWidth: 1.5,

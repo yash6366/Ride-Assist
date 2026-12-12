@@ -104,7 +104,7 @@ async function seedDriverDefaults(client: QueryExecutor, userId: string): Promis
   if (pref.rows.length === 0) {
     await client.query(
       `INSERT INTO ride_preferences (user_id, minimum_fare_inr, assistant_active, floating_overlay_enabled)
-       VALUES ($1, 200, FALSE, FALSE)`,
+       VALUES ($1, 300, FALSE, FALSE)`,
       [userId]
     );
   }
@@ -112,18 +112,21 @@ async function seedDriverDefaults(client: QueryExecutor, userId: string): Promis
   const platforms = await client.query<{ id: string; slug: string }>(
     'SELECT id, slug FROM supported_platforms WHERE is_active = TRUE'
   );
-  for (const p of platforms.rows) {
-    const existing = await client.query<{ id: string }>(
-      'SELECT id FROM user_platform_preferences WHERE user_id = $1 AND platform_id = $2 LIMIT 1',
-      [userId, p.id]
+  if (platforms.rows.length > 0) {
+    const existingPrefs = await client.query<{ platform_id: string }>(
+      'SELECT platform_id FROM user_platform_preferences WHERE user_id = $1',
+      [userId]
     );
-    if (existing.rows.length === 0) {
-      const enabledByDefault = ['uber', 'rapido', 'namma_yatri'].includes(p.slug);
-      await client.query(
-        `INSERT INTO user_platform_preferences (user_id, platform_id, is_enabled, notification_permission_granted, connection_status)
-         VALUES ($1, $2, $3, FALSE, $4)`,
-        [userId, p.id, enabledByDefault, enabledByDefault ? 'not_connected' : 'disabled']
-      );
+    const existingIds = new Set(existingPrefs.rows.map((r) => r.platform_id));
+    for (const p of platforms.rows) {
+      if (!existingIds.has(p.id)) {
+        const enabledByDefault = ['uber', 'rapido', 'namma_yatri'].includes(p.slug);
+        await client.query(
+          `INSERT INTO user_platform_preferences (user_id, platform_id, is_enabled, notification_permission_granted, connection_status)
+           VALUES ($1, $2, $3, FALSE, $4)`,
+          [userId, p.id, enabledByDefault, enabledByDefault ? 'not_connected' : 'disabled']
+        );
+      }
     }
   }
 }
@@ -371,21 +374,12 @@ export async function loginWithPin(
       );
 
       const user = existingRes.rows[0];
-      if (!user) {
+      if (!user || user.role !== 'driver' || !user.pin_hash) {
         await verifyPassword(pin, await getDummyPasswordHash());
         throw new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS');
       }
-      if (user.role !== 'driver') {
-        throw new AppError(
-          'Administrator accounts must sign in using email and password.',
-          403,
-          'ADMIN_PIN_FORBIDDEN'
-        );
-      }
-      if (!user.is_active) {
-        throw new AppError('This account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
-      }
       if (user.pin_locked_until && new Date(user.pin_locked_until).getTime() > Date.now()) {
+        await verifyPassword(pin, await getDummyPasswordHash());
         const retryAfterSeconds = Math.ceil(
           (new Date(user.pin_locked_until).getTime() - Date.now()) / 1000
         );
@@ -396,30 +390,28 @@ export async function loginWithPin(
           { retryAfterSeconds }
         );
       }
-      if (!user.pin_hash) {
-        throw new AppError(
-          'No 4-digit PIN is configured for this account. Please register a new account or contact support.',
-          400,
-          'PIN_NOT_SET'
-        );
-      }
 
       const valid = await verifyPassword(pin, user.pin_hash);
       if (!valid) {
-        const nextAttempts = Number(user.pin_failed_attempts ?? 0) + 1;
-        const reachedLimit = nextAttempts >= PIN_MAX_ATTEMPTS;
-        const lockedUntil = reachedLimit
-          ? new Date(Date.now() + PIN_LOCKOUT_SECONDS * 1000)
-          : null;
-        await client.query(
+        const lockWindow = new Date(Date.now() + PIN_LOCKOUT_SECONDS * 1000);
+        const failUpdate = await client.query<{ pin_failed_attempts: number }>(
           `UPDATE users
-           SET pin_failed_attempts = $1,
-               pin_locked_until = $2,
+           SET pin_failed_attempts = CASE
+                 WHEN pin_locked_until IS NOT NULL AND pin_locked_until <= NOW() THEN 1
+                 ELSE pin_failed_attempts + 1
+               END,
+               pin_locked_until = CASE
+                 WHEN (CASE WHEN pin_locked_until IS NOT NULL AND pin_locked_until <= NOW() THEN 1 ELSE pin_failed_attempts + 1 END) >= $1
+                 THEN $2
+                 ELSE NULL
+               END,
                updated_at = NOW()
-           WHERE id = $3`,
-          [nextAttempts, lockedUntil, user.id]
+           WHERE id = $3
+           RETURNING pin_failed_attempts`,
+          [PIN_MAX_ATTEMPTS, lockWindow, user.id]
         );
-        if (reachedLimit) {
+        const nextAttempts = Number(failUpdate.rows[0]?.pin_failed_attempts ?? 1);
+        if (nextAttempts >= PIN_MAX_ATTEMPTS) {
           throw new AppError(
             'Maximum PIN attempts exceeded. Account locked for 15 minutes.',
             429,
@@ -427,9 +419,10 @@ export async function loginWithPin(
             { retryAfterSeconds: PIN_LOCKOUT_SECONDS }
           );
         }
-        throw new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS', {
-          attemptsRemaining: PIN_MAX_ATTEMPTS - nextAttempts,
-        });
+        throw new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS');
+      }
+      if (!user.is_active) {
+        throw new AppError('This account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
       }
 
       await client.query(
@@ -463,27 +456,132 @@ export async function changeDriverPin(userId: string, currentPin: string, newPin
     throw new AppError('PIN must be a 4-digit number.', 400, 'INVALID_PIN_FORMAT');
   }
   const newHash = await hashPassword(newPin);
-  return withTransaction(async (client) => {
-    const res = await client.query<{ pin_hash: string | null }>(
-      `SELECT pin_hash FROM users WHERE id = $1 AND role = 'driver' AND deleted_at IS NULL LIMIT 1`,
-      [userId]
-    );
-    const row = res.rows[0];
-    if (!row) {
-      throw new AppError('Driver account not found.', 404, 'USER_NOT_FOUND');
-    }
-    if (row.pin_hash) {
+  return withKeyLock(`pin-change:${userId}`, () =>
+    withTransaction(async (client) => {
+      const res = await client.query<{
+        pin_hash: string | null;
+        is_guest: boolean;
+        pin_locked_until: Date | null;
+      }>(
+        `SELECT pin_hash, is_guest, pin_locked_until
+         FROM users
+         WHERE id = $1 AND role = 'driver' AND deleted_at IS NULL
+         LIMIT 1`,
+        [userId]
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new AppError('Driver account not found.', 404, 'USER_NOT_FOUND');
+      }
+      if (row.is_guest || !row.pin_hash) {
+        throw new AppError(
+          'Guest accounts must register with a mobile number before changing a PIN.',
+          403,
+          'PIN_CHANGE_NOT_ALLOWED'
+        );
+      }
+      if (row.pin_locked_until && new Date(row.pin_locked_until).getTime() > Date.now()) {
+        const retryAfterSeconds = Math.ceil(
+          (new Date(row.pin_locked_until).getTime() - Date.now()) / 1000
+        );
+        throw new AppError(
+          'Account temporarily locked due to failed PIN attempts. Please try again later.',
+          429,
+          'PIN_ACCOUNT_LOCKED',
+          { retryAfterSeconds }
+        );
+      }
       const valid = await verifyPassword(currentPin, row.pin_hash);
       if (!valid) {
+        const lockWindow = new Date(Date.now() + PIN_LOCKOUT_SECONDS * 1000);
+        const failUpdate = await client.query<{ pin_failed_attempts: number }>(
+          `UPDATE users
+           SET pin_failed_attempts = CASE
+                 WHEN pin_locked_until IS NOT NULL AND pin_locked_until <= NOW() THEN 1
+                 ELSE pin_failed_attempts + 1
+               END,
+               pin_locked_until = CASE
+                 WHEN (CASE WHEN pin_locked_until IS NOT NULL AND pin_locked_until <= NOW() THEN 1 ELSE pin_failed_attempts + 1 END) >= $1
+                 THEN $2
+                 ELSE NULL
+               END,
+               updated_at = NOW()
+           WHERE id = $3
+           RETURNING pin_failed_attempts`,
+          [PIN_MAX_ATTEMPTS, lockWindow, userId]
+        );
+        const nextAttempts = Number(failUpdate.rows[0]?.pin_failed_attempts ?? 1);
+        if (nextAttempts >= PIN_MAX_ATTEMPTS) {
+          throw new AppError(
+            'Maximum PIN attempts exceeded. Account locked for 15 minutes.',
+            429,
+            'PIN_ACCOUNT_LOCKED',
+            { retryAfterSeconds: PIN_LOCKOUT_SECONDS }
+          );
+        }
         throw new AppError('Current 4-digit PIN is incorrect.', 401, 'INVALID_PIN');
       }
-    }
-    await client.query(
-      `UPDATE users SET pin_hash = $1, pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = NOW() WHERE id = $2`,
-      [newHash, userId]
-    );
-    return { pinUpdated: true };
-  }, { role: 'system_auth' });
+      await client.query(
+        `UPDATE users SET pin_hash = $1, pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = NOW() WHERE id = $2`,
+        [newHash, userId]
+      );
+      return { pinUpdated: true };
+    }, { role: 'system_auth' })
+  );
+}
+
+export async function upgradeGuestAccount(userId: string, rawPhone: string, pin: string) {
+  if (!/^\d{4}$/.test(pin)) {
+    throw new AppError('PIN must be a 4-digit number.', 400, 'INVALID_PIN_FORMAT');
+  }
+  const phoneNumber = normalizeIndianPhone(rawPhone);
+  const phoneHash = hashPhoneNumber(phoneNumber);
+  const pinHash = await hashPassword(pin);
+
+  await withKeyLock(`upgrade:${phoneNumber}`, () =>
+    withTransaction(async (client) => {
+      const userRes = await client.query<{ id: string; is_guest: boolean }>(
+        `SELECT id, is_guest FROM users WHERE id = $1 AND role = 'driver' AND deleted_at IS NULL LIMIT 1`,
+        [userId]
+      );
+      const current = userRes.rows[0];
+      if (!current) {
+        throw new AppError('Driver account not found.', 404, 'USER_NOT_FOUND');
+      }
+      if (!current.is_guest) {
+        throw new AppError('This account is already registered with a mobile number.', 409, 'ALREADY_REGISTERED');
+      }
+
+      const phoneConflict = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE phone_number = $1 AND id <> $2 AND deleted_at IS NULL LIMIT 1`,
+        [phoneNumber, userId]
+      );
+      if (phoneConflict.rows.length > 0) {
+        throw new AppError(
+          'An account already exists with this mobile number. Please sign in instead.',
+          409,
+          'ACCOUNT_EXISTS'
+        );
+      }
+
+      await client.query(
+        `UPDATE users
+         SET phone_number = $1,
+             phone_hash = $2,
+             pin_hash = $3,
+             is_guest = FALSE,
+             is_phone_verified = TRUE,
+             guest_device_hash = NULL,
+             pin_failed_attempts = 0,
+             pin_locked_until = NULL,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [phoneNumber, phoneHash, pinHash, userId]
+      );
+    }, { userId, role: 'system_auth' })
+  );
+
+  return getDriverAccount(userId);
 }
 
 export async function guestLogin(rawDeviceId: string, meta: SessionMeta) {
@@ -754,20 +852,25 @@ export async function adminLogin(email: string, password: string, meta: SessionM
 
       const valid = await verifyPassword(password, admin.password_hash);
       if (!valid || !admin.is_active) {
-        const nextFailed = Number(admin.admin_failed_login_attempts ?? 0) + 1;
-        const shouldLock = nextFailed >= env.ADMIN_LOGIN_MAX_ATTEMPTS;
-        const lockedUntil = shouldLock
-          ? new Date(Date.now() + env.ADMIN_LOGIN_LOCKOUT_SECONDS * 1000)
-          : null;
-
-        await client.query(
+        const lockWindow = new Date(Date.now() + env.ADMIN_LOGIN_LOCKOUT_SECONDS * 1000);
+        const failUpdate = await client.query<{ admin_failed_login_attempts: number }>(
           `UPDATE users
-           SET admin_failed_login_attempts = $1,
-               admin_locked_until = COALESCE($2, admin_locked_until),
+           SET admin_failed_login_attempts = CASE
+                 WHEN admin_locked_until IS NOT NULL AND admin_locked_until <= NOW() THEN 1
+                 ELSE admin_failed_login_attempts + 1
+               END,
+               admin_locked_until = CASE
+                 WHEN (CASE WHEN admin_locked_until IS NOT NULL AND admin_locked_until <= NOW() THEN 1 ELSE admin_failed_login_attempts + 1 END) >= $1
+                 THEN $2
+                 ELSE NULL
+               END,
                updated_at = NOW()
-           WHERE id = $3`,
-          [nextFailed, lockedUntil, admin.id]
+           WHERE id = $3
+           RETURNING admin_failed_login_attempts`,
+          [env.ADMIN_LOGIN_MAX_ATTEMPTS, lockWindow, admin.id]
         );
+        const nextFailed = Number(failUpdate.rows[0]?.admin_failed_login_attempts ?? 1);
+        const shouldLock = nextFailed >= env.ADMIN_LOGIN_MAX_ATTEMPTS;
 
         if (shouldLock) {
           return {
@@ -1019,10 +1122,12 @@ export async function updateFcmToken(userId: string, fcmToken: string) {
 export async function deleteDriverAccount(userId: string) {
   return withTransaction(async (client) => {
     // Soft-delete & scrub PII while retaining restricted financial/trial audit links
-    const deletedPlaceholderPhone = `deleted_${userId.slice(0, 12)}`;
+    const deletedPlaceholderPhone = `deleted_${userId.replace(/-/g, '').slice(0, 16)}`;
+    const scrubbedPhoneHash = hashPhoneNumber(`deleted:${userId}`);
     const res = await client.query<{ id: string }>(
       `UPDATE users
        SET phone_number = $1,
+           phone_hash = $2,
            email = NULL,
            fcm_token = NULL,
            pin_hash = NULL,
@@ -1032,9 +1137,9 @@ export async function deleteDriverAccount(userId: string) {
            is_active = FALSE,
            deleted_at = NOW(),
            updated_at = NOW()
-       WHERE id = $2 AND role = 'driver' AND deleted_at IS NULL
+       WHERE id = $3 AND role = 'driver' AND deleted_at IS NULL
        RETURNING id`,
-      [deletedPlaceholderPhone, userId]
+      [deletedPlaceholderPhone, scrubbedPhoneHash, userId]
     );
 
     if (res.rows.length === 0) {
@@ -1058,6 +1163,20 @@ export async function deleteDriverAccount(userId: string) {
     await client.query(
       `UPDATE ride_opportunities
        SET pickup_area = NULL, destination_area = NULL
+       WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `UPDATE ride_notifications
+       SET pickup_info = NULL, drop_info = NULL, raw_title = NULL
+       WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `UPDATE ride_activity
+       SET pickup_info = NULL, drop_info = NULL
        WHERE user_id = $1`,
       [userId]
     );
@@ -1167,6 +1286,6 @@ export async function changeAdminPassword(
       [userId, currentSessionId]
     );
 
-    return { passwordUpdated: true, otherSessionsRevoked: true };
+    return { passwordUpdated: true, passwordChanged: true, otherSessionsRevoked: true };
   }, { userId, role: 'system_auth' });
 }

@@ -16,7 +16,7 @@ const PACKAGE_BY_SLUG: Record<string, string> = {
   ola: 'com.olacabs.oladriver',
   namma_yatri: 'in.juspay.nammayatripartner',
   indrive: 'sinet.startup.inDriver',
-  porter: 'com.porter.driver',
+  porter: 'com.theporter.android.driverapp',
 };
 
 export const OpportunityDetailScreen: React.FC = () => {

@@ -29,8 +29,9 @@ export function PaymentSuccessPage() {
     const load = (attempt: number) =>
       getOrderStatus(purchaseId, controller.signal).then((data) => {
         setState({ id: purchaseId, data })
-        // WhatsApp delivery runs just after verification: check again a few times while it is pending
-        if (data.whatsappDelivery === 'pending' && attempt < 3) {
+        // Poll briefly while verification or WhatsApp delivery is still completing
+        const awaitingCoupon = !data.couponCode && (data.status === 'created' || data.status === 'authorized')
+        if ((data.whatsappDelivery === 'pending' || awaitingCoupon) && attempt < 4) {
           retryTimer = setTimeout(() => void load(attempt + 1).catch(() => undefined), 3000)
         }
       })

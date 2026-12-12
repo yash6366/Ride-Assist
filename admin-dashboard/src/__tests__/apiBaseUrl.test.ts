@@ -34,4 +34,9 @@ describe('admin API base URL contract', () => {
     expect(withApiPrefix('/api/v1')).toBe('/api/v1');
     expect(withApiPrefix('https://x.test/api/v1//')).toBe('https://x.test/api/v1');
   });
+
+  it('does not throw on malformed URL strings in production', () => {
+    expect(() => prodAt('https://')).not.toThrow();
+    expect(prodAt('https://').baseUrl).toBe('/api/v1');
+  });
 });

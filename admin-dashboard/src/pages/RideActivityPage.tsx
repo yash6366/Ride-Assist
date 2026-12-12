@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Info, Search } from 'lucide-react';
 import {
   EmptyState,
@@ -22,7 +22,9 @@ export const RideActivityPage: React.FC = () => {
   });
 
   const [platform, setPlatform] = useState('all');
+  const [cityInput, setCityInput] = useState('');
   const [city, setCity] = useState('');
+  const loadSeqRef = useRef(0);
   const [eligibility, setEligibility] = useState('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -61,7 +63,17 @@ export const RideActivityPage: React.FC = () => {
     };
   } | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setCity(cityInput);
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [cityInput, searchInput]);
+
   const loadActivity = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -78,13 +90,17 @@ export const RideActivityPage: React.FC = () => {
         }),
         adminApi.getSmartDiagnostics().catch(() => null),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setItems(res.items);
       setPagination(res.pagination);
       if (diagRes) setSmartDiag(diagRes);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(extractApiErrorMessage(err, 'Failed to load ride activity logs.'));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [city, eligibility, fromDate, page, platform, search, toDate]);
 
@@ -152,7 +168,8 @@ export const RideActivityPage: React.FC = () => {
             <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
               <p className="text-[11px] font-semibold uppercase text-slate-500">API / Auto-Accept</p>
               <p className="mt-1 text-sm font-bold text-navy-900 dark:text-white">
-                {smartDiag.apiHealth.status.toUpperCase()} • Disabled
+                {smartDiag.apiHealth.status.toUpperCase()} •{' '}
+                {smartDiag.apiHealth.authorizedAutoAcceptanceAvailable ? 'Authorized' : 'Disabled'}
               </p>
             </div>
           ) : null}
@@ -234,10 +251,9 @@ export const RideActivityPage: React.FC = () => {
 
         <input
           type="text"
-          value={city}
+          value={cityInput}
           onChange={(e) => {
-            setCity(e.target.value);
-            setPage(1);
+            setCityInput(e.target.value);
           }}
           placeholder="City (e.g., Bengaluru)"
           aria-label="Filter by city"

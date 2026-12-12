@@ -44,6 +44,16 @@ function buildRedisStoreFactory(client: Redis): (prefix: string) => Store {
     });
 }
 
+function normalizeIpKey(rawIp: string | undefined): string {
+  const ip = (rawIp ?? '127.0.0.1').trim();
+  if (ip.startsWith('::ffff:')) return ip.slice(7);
+  if (ip.includes(':')) {
+    const parts = ip.split(':').filter(Boolean);
+    return `${parts.slice(0, 4).join(':')}::/64`;
+  }
+  return ip;
+}
+
 function resolveStore(prefix: string): Store | undefined {
   if (customDistributedStoreFactory) {
     return customDistributedStoreFactory(prefix);
@@ -77,6 +87,7 @@ function wrapWithStoreErrorHandler(limiter: RequestHandler, name: string): Reque
 function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
   global: RequestHandler;
   auth: RequestHandler;
+  authAccount: RequestHandler;
   payment: RequestHandler;
   coupon: RequestHandler;
   support: RequestHandler;
@@ -114,6 +125,41 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
       error: {
         code: 'AUTH_RATE_LIMITED',
         message: 'Too many authentication attempts. Please wait before trying again.',
+      },
+    },
+  });
+
+  const authAccountLimiter = rateLimit({
+    windowMs: overrides.authWindowMs ?? 10 * 60 * 1000,
+    max: overrides.authMax ?? (isTest ? 1000 : 12),
+    standardHeaders: true,
+    legacyHeaders: false,
+    passOnStoreError: false,
+    store: resolveStore('rl:authacct:'),
+    keyGenerator: (req) => {
+      const body = (req.body ?? {}) as { phoneNumber?: unknown; email?: unknown; deviceId?: unknown };
+      if (typeof body.phoneNumber === 'string') {
+        const digits = body.phoneNumber.replace(/\D/g, '').slice(-10);
+        if (digits.length >= 6) {
+          return `phone:${digits}`;
+        }
+      }
+      if (typeof body.email === 'string' && body.email.trim()) {
+        return `email:${body.email.trim().toLowerCase()}`;
+      }
+      if (typeof body.deviceId === 'string' && body.deviceId.trim().length >= 8) {
+        return `device:${body.deviceId.trim()}`;
+      }
+      if (req.user?.id) {
+        return `user:${req.user.id}`;
+      }
+      return `ip:${normalizeIpKey(req.ip)}`;
+    },
+    message: {
+      success: false,
+      error: {
+        code: 'AUTH_RATE_LIMITED',
+        message: 'Too many authentication attempts for this account. Please wait before trying again.',
       },
     },
   });
@@ -169,6 +215,7 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
   return {
     global: wrapWithStoreErrorHandler(globalLimiter, 'global'),
     auth: wrapWithStoreErrorHandler(authLimiter, 'auth'),
+    authAccount: wrapWithStoreErrorHandler(authAccountLimiter, 'authAccount'),
     payment: wrapWithStoreErrorHandler(paymentLimiter, 'payment'),
     coupon: wrapWithStoreErrorHandler(couponLimiter, 'coupon'),
     support: wrapWithStoreErrorHandler(supportLimiter, 'support'),
@@ -297,6 +344,10 @@ export async function closeRateLimitStore(): Promise<void> {
   rebuildActiveLimiters();
 }
 
+export function getActiveRedisClient(): Redis | null {
+  return redisReady && redisClient ? redisClient : null;
+}
+
 export function getRateLimitStoreMode(): {
   mode: RateLimitStoreMode;
   redisConfigured: boolean;
@@ -345,6 +396,8 @@ export async function checkRedisHealth(): Promise<{ ok: boolean; mode: RateLimit
  */
 export const globalRateLimiter: RequestHandler = (req, res, next) => activeLimiters.global(req, res, next);
 export const authRateLimiter: RequestHandler = (req, res, next) => activeLimiters.auth(req, res, next);
+export const authAccountRateLimiter: RequestHandler = (req, res, next) =>
+  activeLimiters.authAccount(req, res, next);
 export const paymentRateLimiter: RequestHandler = (req, res, next) => activeLimiters.payment(req, res, next);
 export const couponRedemptionRateLimiter: RequestHandler = (req, res, next) => activeLimiters.coupon(req, res, next);
 /** Public website contact form: low limit per IP to curb spam. */

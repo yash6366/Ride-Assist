@@ -61,6 +61,14 @@ export const DriversPage: React.FC = () => {
   }, [city, page, search, subscriptionStatus, vehicleType]);
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
     void loadDrivers();
   }, [loadDrivers]);
 

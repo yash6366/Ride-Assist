@@ -10,6 +10,7 @@ export interface RequestUser {
   phoneNumber: string;
   email: string | null;
   role: UserRole;
+  isGuest: boolean;
 }
 
 declare global {
@@ -49,11 +50,12 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       phone_number: string;
       email: string | null;
       role: UserRole;
+      is_guest: boolean;
       is_active: boolean;
       deleted_at: Date | null;
     }>(
       `SELECT s.id AS session_id, s.revoked_at, s.expires_at,
-              u.id AS user_id, u.phone_number, u.email, u.role, u.is_active, u.deleted_at
+              u.id AS user_id, u.phone_number, u.email, u.role, u.is_guest, u.is_active, u.deleted_at
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.id = $1 AND s.user_id = $2
@@ -82,6 +84,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       phoneNumber: row.phone_number,
       email: row.email,
       role: row.role,
+      isGuest: Boolean(row.is_guest),
     };
 
     runWithDbContext({ userId: row.user_id, role: row.role }, () => next());
