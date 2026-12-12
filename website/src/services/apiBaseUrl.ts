@@ -5,8 +5,8 @@
  */
 export const API_VERSION_PREFIX = '/api/v1'
 
-export function resolveWebsiteApiBaseUrl(configured: string | undefined): string {
+export function resolveWebsiteApiBaseUrl(configured: string | undefined, isProd = false): string {
   const trimmed = (configured ?? '').trim().replace(/\/+$/, '')
-  if (!trimmed) return ''
+  if (!trimmed) return isProd ? API_VERSION_PREFIX : ''
   return trimmed.endsWith(API_VERSION_PREFIX) ? trimmed : `${trimmed}${API_VERSION_PREFIX}`
 }

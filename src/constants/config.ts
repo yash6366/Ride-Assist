@@ -76,9 +76,9 @@ export const DEFAULT_API_BASE_URL = 'https://ride-assist-dz9a.onrender.com/api/v
 
 /**
  * Public website where drivers buy a Monthly/Yearly plan and receive a 6-digit activation code.
- * Leave empty to hide the "Open Subscription Website" button (set it once the website is deployed).
+ * Leave empty to hide the "Open Subscription Website" button.
  */
-export const SUBSCRIPTION_WEBSITE_URL = '';
+export const SUBSCRIPTION_WEBSITE_URL = 'https://rideassist-theta.vercel.app';
 
 export const UI_PREF_KEYS = {
   ONBOARDING_DONE: '@rideassist/ui/onboarding_done',
