@@ -21,6 +21,8 @@ const ADMIN_EMAIL = 'contract-admin@rideassist.test';
 const ADMIN_PASSWORD = 'Contract#Admin2026!';
 
 const previousCors = env.CORS_ALLOWED_ORIGINS;
+const previousRzpKeyId = env.RAZORPAY_KEY_ID;
+const previousRzpKeySecret = env.RAZORPAY_KEY_SECRET;
 env.CORS_ALLOWED_ORIGINS = [ADMIN_ORIGIN, WEBSITE_ORIGIN];
 const app = createApp();
 
@@ -42,6 +44,8 @@ async function loginAdmin() {
 
 describe('Production API contract — routes the deployed frontends call', () => {
   beforeAll(async () => {
+    env.RAZORPAY_KEY_ID = env.RAZORPAY_KEY_ID || 'rzp_test_contract_key';
+    env.RAZORPAY_KEY_SECRET = env.RAZORPAY_KEY_SECRET || 'rzp_test_contract_secret';
     await resetTestDatabase();
     await initializeRateLimitStore({ redisUrl: '' });
     const phone = normalizeIndianPhone('+919000012345');
@@ -74,6 +78,8 @@ describe('Production API contract — routes the deployed frontends call', () =>
   afterAll(() => {
     setRazorpayGatewayForTesting(null);
     env.CORS_ALLOWED_ORIGINS = previousCors;
+    env.RAZORPAY_KEY_ID = previousRzpKeyId;
+    env.RAZORPAY_KEY_SECRET = previousRzpKeySecret;
   });
 
   describe('Admin authentication (admin dashboard)', () => {

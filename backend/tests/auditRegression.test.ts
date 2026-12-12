@@ -17,8 +17,12 @@ const app = createApp();
 
 describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities & Pagination', () => {
   let adminToken = '';
+  const previousRzpKeyId = env.RAZORPAY_KEY_ID;
+  const previousRzpKeySecret = env.RAZORPAY_KEY_SECRET;
 
   beforeAll(async () => {
+    env.RAZORPAY_KEY_ID = env.RAZORPAY_KEY_ID || 'rzp_test_audit_key';
+    env.RAZORPAY_KEY_SECRET = env.RAZORPAY_KEY_SECRET || 'rzp_test_audit_secret';
     await resetTestDatabase();
     await initializeRateLimitStore({ redisUrl: '' });
 
@@ -70,6 +74,8 @@ describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities 
 
   afterAll(() => {
     setRazorpayGatewayForTesting(null);
+    env.RAZORPAY_KEY_ID = previousRzpKeyId;
+    env.RAZORPAY_KEY_SECRET = previousRzpKeySecret;
   });
 
   it('shows unredeemed website payments in admin payments list & detail and revokes redeemed coupon on full refund', async () => {
@@ -181,11 +187,11 @@ describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities 
   });
 
   it('returns post-commit opportunity decision and verifies earnings on confirm_accepted', async () => {
-    const loginRes = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ phoneNumber: DRIVER_PHONE, pin: DRIVER_PIN });
-    expect(loginRes.status).toBe(200);
-    const driverToken = loginRes.body.data.accessToken as string;
+    const regRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876543299', pin: DRIVER_PIN });
+    expect(regRes.status).toBe(200);
+    const driverToken = regRes.body.data.accessToken as string;
 
     // Activate a fresh test coupon so driver has active subscription
     const testCouponRes = await request(app)
