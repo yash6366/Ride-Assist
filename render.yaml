@@ -17,6 +17,10 @@ services:
         value: "true"
       - key: USE_IN_MEMORY_DB
         value: "false"
+      # Allows admins to mint payment-free test coupons that grant a full paid subscription.
+      # Off by default in production (backend/src/config/env.ts); enabled here deliberately.
+      - key: ADMIN_TEST_COUPONS_ENABLED
+        value: "true"
       # Deployed frontends (public website + admin dashboard). Not secret.
       - key: CORS_ALLOWED_ORIGINS
         value: "https://rideassist-theta.vercel.app,https://rideassist-admin.vercel.app"
@@ -30,6 +34,9 @@ services:
       - key: JWT_REFRESH_SECRET
         sync: false
       - key: OTP_HMAC_SECRET
+        sync: false
+      # Required at startup in production (backend/src/config/env.ts): >=32 chars, distinct from JWT secrets.
+      - key: ENTITLEMENT_SIGNING_SECRET
         sync: false
       - key: ENTITLEMENT_SIGNING_PRIVATE_KEY
         sync: false
@@ -49,3 +56,5 @@ services:
         sync: false
       - key: WHATSAPP_PROVIDER
         sync: false
+      # WHATSAPP_PROVIDER=meta also requires WHATSAPP_META_ACCESS_TOKEN, WHATSAPP_META_PHONE_NUMBER_ID and
+      # WHATSAPP_META_BUYER_TEMPLATE; =twilio requires TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM.

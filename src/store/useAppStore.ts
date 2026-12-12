@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { RideAssistNative } from '../android/RideAssistNative';
+import { bufferOffer, FlushResult, flushBufferedOffers, isRetryableIngestError } from '../services/offerBuffer';
 import { UI_PREF_KEYS } from '../constants/config';
 import {
   ApiError,
@@ -29,6 +30,7 @@ import {
   UserSubscription,
   VehicleStatus,
   VehicleType,
+  RideCategory,
 } from '../types';
 
 export interface FareLocationFilterInput {
@@ -41,6 +43,11 @@ export interface FareLocationFilterInput {
   toLocation: string | null;
   minimumFarePerKmInr?: number | null;
   maxDistanceKm?: number | null;
+  maxPickupDistanceKm?: number | null;
+  minTripDistanceKm?: number | null;
+  minEarningsPerHourInr?: number | null;
+  preferredRideCategories?: RideCategory[];
+  autoAcceptEnabled?: boolean;
   maxDurationMin?: number | null;
   minimumOpportunityScore?: number;
 }
@@ -60,6 +67,11 @@ const DEFAULT_PREFERENCES: RidePreferences = {
   toLocation: null,
   minimumFarePerKmInr: null,
   maxDistanceKm: null,
+  maxPickupDistanceKm: null,
+  minTripDistanceKm: null,
+  minEarningsPerHourInr: null,
+  preferredRideCategories: [],
+  autoAcceptEnabled: false,
   maxDurationMin: null,
   minimumOpportunityScore: 0,
   scoringWeights: { fareWeight: 45, routeWeight: 25, confidenceWeight: 15, detailWeight: 15 },
@@ -318,6 +330,11 @@ async function pushNativeSync(
       toLocation: prefs.toLocation,
       minimumFarePerKmInr: prefs.minimumFarePerKmInr ?? null,
       maxDistanceKm: prefs.maxDistanceKm ?? null,
+      maxPickupDistanceKm: prefs.maxPickupDistanceKm ?? null,
+      minTripDistanceKm: prefs.minTripDistanceKm ?? null,
+      minEarningsPerHourInr: prefs.minEarningsPerHourInr ?? null,
+      preferredRideCategories: prefs.preferredRideCategories ?? [],
+      autoAcceptAuthorized: prefs.autoAcceptEnabled === true,
       maxDurationMin: prefs.maxDurationMin ?? null,
       minimumOpportunityScore: prefs.minimumOpportunityScore ?? 0,
       filterConfigured: prefs.filterConfigured,
@@ -410,6 +427,8 @@ interface AppStoreState {
   syncOverlayStateFromNative: (running: boolean, active?: boolean) => void;
   updatePreferences: (updates: Partial<RidePreferences>) => Promise<void>;
   togglePlatform: (platformId: string, isEnabled: boolean) => Promise<void>;
+  /** Sends offers buffered while offline (history only; never re-alerts). */
+  flushOfferBuffer: () => Promise<FlushResult>;
   ingestRideNotification: (
     payload: Parameters<typeof rideAssistApi.ingestRideNotification>[0]
   ) => Promise<RideOpportunityEvent>;
@@ -867,6 +886,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       toLocation: config.toLocation?.trim() || null,
       minimumFarePerKmInr: config.minimumFarePerKmInr ?? null,
       maxDistanceKm: config.maxDistanceKm ?? null,
+      maxPickupDistanceKm: config.maxPickupDistanceKm ?? null,
+      minTripDistanceKm: config.minTripDistanceKm ?? null,
+      minEarningsPerHourInr: config.minEarningsPerHourInr ?? null,
+      ...(config.preferredRideCategories !== undefined ? { preferredRideCategories: config.preferredRideCategories } : {}),
+      ...(config.autoAcceptEnabled !== undefined ? { autoAcceptEnabled: config.autoAcceptEnabled } : {}),
       maxDurationMin: config.maxDurationMin ? Math.round(config.maxDurationMin) : null,
       minimumOpportunityScore:
         config.minimumOpportunityScore !== undefined
@@ -956,6 +980,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         toLocation: config.toLocation?.trim() || null,
         minimumFarePerKmInr: config.minimumFarePerKmInr ?? null,
         maxDistanceKm: config.maxDistanceKm ?? null,
+        maxPickupDistanceKm: config.maxPickupDistanceKm ?? null,
+        minTripDistanceKm: config.minTripDistanceKm ?? null,
+      minEarningsPerHourInr: config.minEarningsPerHourInr ?? null,
+        ...(config.preferredRideCategories !== undefined ? { preferredRideCategories: config.preferredRideCategories } : {}),
+        ...(config.autoAcceptEnabled !== undefined ? { autoAcceptEnabled: config.autoAcceptEnabled } : {}),
         maxDurationMin: config.maxDurationMin ? Math.round(config.maxDurationMin) : null,
         minimumOpportunityScore:
           config.minimumOpportunityScore !== undefined
@@ -1243,7 +1272,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       throw new Error('Authentication required to ingest ride notifications.');
     }
     const activeUserId = activeUser.id;
-    const result = await rideAssistApi.ingestRideNotification(payload);
+    let result: Awaited<ReturnType<typeof rideAssistApi.ingestRideNotification>>;
+    try {
+      result = await rideAssistApi.ingestRideNotification(payload);
+    } catch (err) {
+      // Offline or server down: keep the offer for history instead of losing it.
+      if (isRetryableIngestError(err)) {
+        await bufferOffer(activeUserId, payload).catch(() => undefined);
+      }
+      throw err;
+    }
+    // The network is back: send anything buffered earlier.
+    void get().flushOfferBuffer();
     if (result.shouldAlertDriver) {
       set({ latestEligibleOpportunity: result });
     }
@@ -1261,6 +1301,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }));
     });
     return result;
+  },
+
+  flushOfferBuffer: async () => {
+    const activeUser = get().user;
+    if (!hasAuthToken() || !activeUser) return { sent: 0, dropped: 0, remaining: 0 };
+    return flushBufferedOffers(activeUser.id, (items) => rideAssistApi.ingestRideNotificationBatch(items));
   },
 
   markActivityStatus: async (activityId, status) => {

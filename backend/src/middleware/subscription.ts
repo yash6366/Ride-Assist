@@ -62,6 +62,11 @@ export async function requireActiveSubscriptionForPremiumPreferences(
       toLocation?: string | null;
       minimumFarePerKmInr?: number | null;
       maxDistanceKm?: number | null;
+      maxPickupDistanceKm?: number | null;
+      minTripDistanceKm?: number | null;
+      minEarningsPerHourInr?: number | null;
+      preferredRideCategories?: unknown;
+      autoAcceptEnabled?: boolean;
       maxDurationMin?: number | null;
       minimumOpportunityScore?: number;
       scoringWeights?: unknown;
@@ -80,6 +85,11 @@ export async function requireActiveSubscriptionForPremiumPreferences(
       body.toLocation !== undefined ||
       body.minimumFarePerKmInr !== undefined ||
       body.maxDistanceKm !== undefined ||
+      body.maxPickupDistanceKm !== undefined ||
+      body.minTripDistanceKm !== undefined ||
+      body.minEarningsPerHourInr !== undefined ||
+      body.preferredRideCategories !== undefined ||
+      body.autoAcceptEnabled === true ||
       body.maxDurationMin !== undefined ||
       body.minimumOpportunityScore !== undefined ||
       body.scoringWeights !== undefined ||

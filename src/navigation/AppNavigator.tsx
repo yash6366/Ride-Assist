@@ -10,8 +10,10 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { RootStackParamList } from './types';
 import { useTheme } from '../context/ThemeContext';
 import { useAppStore } from '../store/useAppStore';
+import { recordLocalOffer } from '../services/localOfferHistory';
 import { RideAssistNative } from '../android/RideAssistNative';
 import { MainTabNavigator } from './MainTabNavigator';
+import { startEntitlementKeepAlive } from '../services/entitlementKeepAlive';
 
 import { SplashScreen } from '../screens/onboarding/SplashScreen';
 import { WelcomeScreen } from '../screens/onboarding/WelcomeScreen';
@@ -44,6 +46,8 @@ export const AppNavigator: React.FC = () => {
   const bootstrapping = useAppStore((s) => s.bootstrapping);
   const isAuthenticated = useAppStore((s) => s.isAuthenticated);
   const refreshPermissions = useAppStore((s) => s.refreshPermissions);
+  const refreshSubscription = useAppStore((s) => s.refreshSubscription);
+  const assistantActive = useAppStore((s) => s.preferences.assistantActive);
   const ingestRideNotification = useAppStore((s) => s.ingestRideNotification);
   const setLatestOpportunity = useAppStore((s) => s.setLatestOpportunity);
   const toggleAssistant = useAppStore((s) => s.toggleAssistant);
@@ -68,12 +72,18 @@ export const AppNavigator: React.FC = () => {
     const appStateSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void refreshPermissions();
+        void useAppStore.getState().flushOfferBuffer().catch(() => undefined);
       }
     });
 
     const unsubNotif = RideAssistNative.subscribeToRideNotifications((event) => {
       if (event.isEligible) {
         setLatestOpportunity(event);
+      }
+      const ownerId = useAppStore.getState().user?.id;
+      if (ownerId) {
+        // On-phone last-50 list: works without network.
+        void recordLocalOffer(ownerId, event).catch(() => undefined);
       }
       void ingestRideNotification({
         platformSlug: event.platformSlug ?? undefined,
@@ -89,6 +99,13 @@ export const AppNavigator: React.FC = () => {
         rawBody: event.rawBody ?? undefined,
         notificationTimestamp: event.receivedAt,
         dedupeKey: event.dedupeKey ?? undefined,
+        matchDecision: event.matchDecision,
+        decisionReason: event.decisionReason,
+        autoAcceptStatus: event.autoAcceptStatus,
+        rideCategory: event.rideCategory,
+        pickupDistanceKm: event.pickupDistanceKm,
+        offerExpiresInSec: event.offerExpiresInSec,
+        pickupEtaMin: event.pickupEtaMin,
       }).catch(() => undefined);
     });
 
@@ -126,6 +143,13 @@ export const AppNavigator: React.FC = () => {
     toggleAssistant,
     updateMinimumFare,
   ]);
+
+  // Keep the signed entitlement lease fresh while the assistant runs; otherwise the native layer
+  // fails closed after the offline grace window (~30 min) and turns the assistant off mid-shift.
+  useEffect(() => {
+    if (!isAuthenticated || !assistantActive) return;
+    return startEntitlementKeepAlive(() => refreshSubscription());
+  }, [isAuthenticated, assistantActive, refreshSubscription]);
 
   const navTheme = isDark
     ? {

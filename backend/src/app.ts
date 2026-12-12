@@ -40,6 +40,7 @@ export function buildCorsOptions(allowedOrigins: string[] = env.CORS_ALLOWED_ORI
       'X-Requested-With',
       'x-razorpay-signature',
       'x-razorpay-event-id',
+      'X-Order-Access-Token',
     ],
     optionsSuccessStatus: 204,
   };

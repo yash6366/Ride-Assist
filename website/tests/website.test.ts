@@ -12,7 +12,9 @@ const websiteRoot = path.resolve(__dirname, '..');
 
 test('resolveWebsiteApiBaseUrl normalizes configured origins and preview/prod defaults', () => {
   assert.equal(resolveWebsiteApiBaseUrl(undefined, false), '');
-  assert.equal(resolveWebsiteApiBaseUrl(undefined, true), API_VERSION_PREFIX);
+  // Production calls Render directly so rate limits see real client IPs (not Vercel's egress IP).
+  assert.equal(resolveWebsiteApiBaseUrl(undefined, true), 'https://ride-assist-dz9a.onrender.com/api/v1');
+  assert.equal(resolveWebsiteApiBaseUrl('/api/v1', true), API_VERSION_PREFIX);
   assert.equal(
     resolveWebsiteApiBaseUrl('https://api.rideassist.test/', true),
     'https://api.rideassist.test/api/v1'
@@ -75,4 +77,31 @@ test('checkout, payment polling, legal routes, and contact form preserve backend
   assert.match(supportSvc, /\/website\/support/);
   assert.match(appSrc, /path="\/privacy"/);
   assert.match(appSrc, /path="\/terms"/);
+});
+
+test('payment result page never claims success before the backend issued a verified code', async () => {
+  const { describePurchaseOutcome } = await import('../src/lib/purchaseOutcome.ts');
+  assert.equal(describePurchaseOutcome('Network error', undefined).success, false);
+  assert.equal(describePurchaseOutcome(undefined, undefined).success, false);
+  assert.equal(describePurchaseOutcome(undefined, { status: 'failed', couponCode: null }).success, false);
+  assert.equal(describePurchaseOutcome(undefined, { status: 'created', couponCode: null }).success, false);
+  const ok = describePurchaseOutcome(undefined, { status: 'captured', couponCode: '123456' });
+  assert.equal(ok.success, true);
+  assert.equal(ok.title, 'Payment Successful!');
+});
+
+test('order access token is remembered per order and sent only for that order', async () => {
+  const { rememberOrderAccessToken, orderAccessHeaders } = await import('../src/lib/orderAccess.ts');
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  rememberOrderAccessToken('order_A', 'secret-token-a', storage);
+  assert.deepEqual(orderAccessHeaders('order_A', storage), { 'X-Order-Access-Token': 'secret-token-a' });
+  assert.deepEqual(orderAccessHeaders('order_B', storage), {});
+  assert.deepEqual(orderAccessHeaders('order_A', null), {});
+});
+
+test('captured order with a withheld code still reports a successful payment', async () => {
+  const { describePurchaseOutcome } = await import('../src/lib/purchaseOutcome.ts');
+  const r = describePurchaseOutcome(undefined, { status: 'captured', couponCode: null, couponWithheld: true });
+  assert.equal(r.success, true);
 });

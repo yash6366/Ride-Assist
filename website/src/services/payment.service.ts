@@ -1,12 +1,15 @@
 import { apiRequest } from './api'
 import { findPlan } from '../data/plans'
 import type { PlanId } from '../data/plans'
+import { orderAccessHeaders, rememberOrderAccessToken } from '../lib/orderAccess'
 
 export type CheckoutCustomer = { name: string; phone: string; email: string }
 
 /** Backend: POST /website/payments/create-order */
 export type SubscriptionOrder = {
   transactionId: string
+  /** Secret for this browser only: unlocks the activation code on the status endpoint. */
+  orderAccessToken?: string
   razorpayKeyId: string
   orderId: string
   amountPaise: number
@@ -37,10 +40,10 @@ export type VerifiedPayment = {
   couponExpiresAt: string | null
 }
 
-export function createSubscriptionOrder(planId: PlanId, customer: CheckoutCustomer, idempotencyKey?: string) {
+export async function createSubscriptionOrder(planId: PlanId, customer: CheckoutCustomer, idempotencyKey?: string) {
   const plan = findPlan(planId)
   if (!plan) throw new Error('Unknown subscription plan.')
-  return apiRequest<SubscriptionOrder>('/website/payments/create-order', {
+  const order = await apiRequest<SubscriptionOrder>('/website/payments/create-order', {
     method: 'POST',
     body: JSON.stringify({
       planCode: plan.code,
@@ -50,6 +53,8 @@ export function createSubscriptionOrder(planId: PlanId, customer: CheckoutCustom
       idempotencyKey,
     }),
   })
+  rememberOrderAccessToken(order?.orderId, order?.orderAccessToken)
+  return order
 }
 
 /** The backend checks the signature, captures the payment and issues the coupon. */
@@ -68,6 +73,7 @@ export function verifySubscriptionPayment(payment: RazorpayPaymentResult) {
 export function reportPaymentFailure(orderId: string, reason: string) {
   return apiRequest<{ transactionId: string; status: string }>('/website/payments/failure', {
     method: 'POST',
+    headers: orderAccessHeaders(orderId),
     body: JSON.stringify({ razorpayOrderId: orderId, reason }),
   })
 }

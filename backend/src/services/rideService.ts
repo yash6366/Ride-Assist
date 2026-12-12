@@ -16,6 +16,7 @@ import {
 } from '../utils/opportunityEngine';
 import { getIstAnalyticsWindows, istDateEndUtc, istDateStartUtc, toIstDateString } from '../utils/istTime';
 import { getPlatformCapabilityRegistry } from '../integrations/authorizedPlatformBoundary';
+import { AUTO_ACCEPT_ATTEMPT_STATUSES, RIDE_CATEGORIES } from '../models/phase2Schemas';
 
 export type RideActivityStatus =
   | 'eligible_alerted'
@@ -23,6 +24,32 @@ export type RideActivityStatus =
   | 'opened_in_app'
   | 'driver_marked_completed'
   | 'driver_dismissed';
+
+function normalizeRideCategories(raw: unknown): string[] {
+  let v = raw;
+  if (typeof v === 'string') {
+    try { v = JSON.parse(v); } catch { return []; }
+  }
+  if (!Array.isArray(v)) return [];
+  const allowed = new Set<string>(RIDE_CATEGORIES);
+  return [...new Set(v.filter((c): c is string => typeof c === 'string' && allowed.has(c)))];
+}
+
+/**
+ * The device reports its auto-accept outcome, but a claim that a request reached a platform is only credible
+ * for platforms the server lists as AUTHORIZED. Anything else is recorded as UNSUPPORTED_FOR_AUTO_ACCEPT so a
+ * modified client cannot inflate "verified acceptance" statistics.
+ */
+export function sanitizeAutoAcceptStatus(
+  reported: string | undefined,
+  platformAutoAcceptSupport: string | null
+): string | null {
+  if (!reported) return null;
+  if (AUTO_ACCEPT_ATTEMPT_STATUSES.has(reported) && platformAutoAcceptSupport !== 'AUTHORIZED') {
+    return 'UNSUPPORTED_FOR_AUTO_ACCEPT';
+  }
+  return reported;
+}
 
 export async function getRidePreferences(userId: string) {
   await query(
@@ -42,6 +69,11 @@ export async function getRidePreferences(userId: string) {
     to_location: string | null;
     min_fare_per_km_inr: string | null;
     max_distance_km: string | null;
+    max_pickup_distance_km: string | null;
+    min_trip_distance_km: string | null;
+    min_earnings_per_hour_inr: string | null;
+    preferred_ride_categories: unknown;
+    auto_accept_enabled: boolean | null;
     max_duration_min: number | null;
     min_opportunity_score: number;
     scoring_weights: Partial<ScoringWeights> | null;
@@ -62,7 +94,8 @@ export async function getRidePreferences(userId: string) {
   }>(
     `SELECT minimum_fare_inr, maximum_fare_inr, fare_comparison_method, notification_delay_seconds,
             location_filter_enabled, from_location, to_location,
-            min_fare_per_km_inr, max_distance_km, max_duration_min, min_opportunity_score, scoring_weights,
+            min_fare_per_km_inr, max_distance_km, max_pickup_distance_km, max_duration_min, min_opportunity_score, scoring_weights,
+            min_trip_distance_km, min_earnings_per_hour_inr, preferred_ride_categories, auto_accept_enabled,
             filter_configured, assistant_active, floating_overlay_enabled,
             sound_alerts_enabled, vibration_alerts_enabled,
             quiet_hours_enabled, quiet_hours_start, quiet_hours_end,
@@ -83,6 +116,12 @@ export async function getRidePreferences(userId: string) {
     toLocation: row.to_location ?? null,
     minimumFarePerKmInr: row.min_fare_per_km_inr !== null && row.min_fare_per_km_inr !== undefined ? Number(row.min_fare_per_km_inr) : null,
     maxDistanceKm: row.max_distance_km !== null && row.max_distance_km !== undefined ? Number(row.max_distance_km) : null,
+    maxPickupDistanceKm: row.max_pickup_distance_km !== null && row.max_pickup_distance_km !== undefined ? Number(row.max_pickup_distance_km) : null,
+    minTripDistanceKm: row.min_trip_distance_km !== null && row.min_trip_distance_km !== undefined ? Number(row.min_trip_distance_km) : null,
+    minEarningsPerHourInr:
+      row.min_earnings_per_hour_inr !== null && row.min_earnings_per_hour_inr !== undefined ? Number(row.min_earnings_per_hour_inr) : null,
+    preferredRideCategories: normalizeRideCategories(row.preferred_ride_categories),
+    autoAcceptEnabled: Boolean(row.auto_accept_enabled),
     maxDurationMin: row.max_duration_min !== null && row.max_duration_min !== undefined ? Number(row.max_duration_min) : null,
     minimumOpportunityScore: Number(row.min_opportunity_score ?? 0),
     scoringWeights: normalizeScoringWeights(row.scoring_weights),
@@ -115,6 +154,11 @@ export async function updateRidePreferences(
     toLocation?: string | null;
     minimumFarePerKmInr?: number | null;
     maxDistanceKm?: number | null;
+    maxPickupDistanceKm?: number | null;
+    minTripDistanceKm?: number | null;
+    minEarningsPerHourInr?: number | null;
+    preferredRideCategories?: string[];
+    autoAcceptEnabled?: boolean;
     maxDurationMin?: number | null;
     minimumOpportunityScore?: number;
     scoringWeights?: Partial<ScoringWeights>;
@@ -145,6 +189,17 @@ export async function updateRidePreferences(
     minimumFarePerKmInr:
       updates.minimumFarePerKmInr !== undefined ? updates.minimumFarePerKmInr : current.minimumFarePerKmInr,
     maxDistanceKm: updates.maxDistanceKm !== undefined ? updates.maxDistanceKm : current.maxDistanceKm,
+    maxPickupDistanceKm:
+      updates.maxPickupDistanceKm !== undefined ? updates.maxPickupDistanceKm : (current.maxPickupDistanceKm ?? null),
+    minTripDistanceKm:
+      updates.minTripDistanceKm !== undefined ? updates.minTripDistanceKm : (current.minTripDistanceKm ?? null),
+    minEarningsPerHourInr:
+      updates.minEarningsPerHourInr !== undefined ? updates.minEarningsPerHourInr : (current.minEarningsPerHourInr ?? null),
+    preferredRideCategories:
+      updates.preferredRideCategories !== undefined
+        ? normalizeRideCategories(updates.preferredRideCategories)
+        : current.preferredRideCategories,
+    autoAcceptEnabled: updates.autoAcceptEnabled ?? current.autoAcceptEnabled,
     maxDurationMin: updates.maxDurationMin !== undefined ? updates.maxDurationMin : current.maxDurationMin,
     minimumOpportunityScore: updates.minimumOpportunityScore ?? current.minimumOpportunityScore,
     scoringWeights: updates.scoringWeights
@@ -200,6 +255,11 @@ export async function updateRidePreferences(
          lockscreen_privacy_mode = $23,
          diagnostic_mode_enabled = $24,
          theme_mode = $25,
+         max_pickup_distance_km = $27,
+         min_trip_distance_km = $28,
+         preferred_ride_categories = $29::jsonb,
+         auto_accept_enabled = $30,
+         min_earnings_per_hour_inr = $31,
          updated_at = NOW()
      WHERE user_id = $26`,
     [
@@ -229,6 +289,11 @@ export async function updateRidePreferences(
       next.diagnosticModeEnabled,
       next.themeMode,
       userId,
+      next.maxPickupDistanceKm,
+      next.minTripDistanceKm,
+      JSON.stringify(next.preferredRideCategories),
+      next.autoAcceptEnabled,
+      next.minEarningsPerHourInr,
     ]
   );
 
@@ -342,11 +407,28 @@ export interface IngestRideNotificationInput {
   estimatedDurationMin?: number;
   notificationTimestamp?: string;
   dedupeKey?: string;
+  matchDecision?: 'MATCHED' | 'NOT_MATCHED' | 'INSUFFICIENT_DATA' | 'EXPIRED' | 'PLATFORM_UNSUPPORTED';
+  decisionReason?: string;
+  rideCategory?: string;
+  pickupDistanceKm?: number;
+  offerExpiresInSec?: number;
+  pickupEtaMin?: number;
+  autoAcceptStatus?: string;
 }
 
-export async function ingestRideNotification(userId: string, input: IngestRideNotificationInput) {
-  // 1. Validate notification timestamp
-  const tsCheck = validateNotificationTimestamp(input.notificationTimestamp);
+/** Offers buffered offline may arrive up to this late (history/analytics only; never re-alerted). */
+export const LATE_OFFER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export async function ingestRideNotification(
+  userId: string,
+  input: IngestRideNotificationInput,
+  options: { deliveredLate?: boolean } = {}
+) {
+  const late = options.deliveredLate === true;
+  // 1. Validate notification timestamp (live offers: 10 min; offline-buffered: 24 h)
+  const tsCheck = late
+    ? validateNotificationTimestamp(input.notificationTimestamp, Date.now(), LATE_OFFER_MAX_AGE_MS)
+    : validateNotificationTimestamp(input.notificationTimestamp);
   if (!tsCheck.valid) {
     throw new AppError(
       `Notification rejected due to invalid timestamp (${tsCheck.reason}).`,
@@ -378,6 +460,9 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       dropInfo: input.dropInfo ?? null,
       estimatedDistanceKm: input.estimatedDistanceKm ?? null,
       estimatedDurationMin: input.estimatedDurationMin ?? null,
+      pickupDistanceKm: input.pickupDistanceKm ?? null,
+      pickupEtaMin: input.pickupEtaMin ?? null,
+      rideCategory: input.rideCategory ?? null,
       notificationTimestamp: tsCheck.timestamp.toISOString(),
     },
     {
@@ -389,6 +474,10 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       toLocation: prefs.toLocation,
       minimumFarePerKmInr: prefs.minimumFarePerKmInr,
       maxDistanceKm: prefs.maxDistanceKm,
+      maxPickupDistanceKm: prefs.maxPickupDistanceKm,
+      minTripDistanceKm: prefs.minTripDistanceKm,
+      minEarningsPerHourInr: prefs.minEarningsPerHourInr,
+      preferredRideCategories: prefs.preferredRideCategories,
       maxDurationMin: prefs.maxDurationMin,
       minimumOpportunityScore: prefs.minimumOpportunityScore,
       scoringWeights: prefs.scoringWeights,
@@ -465,12 +554,14 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
     }
 
     let platformId: string | null = null;
+    let platformAutoAcceptSupport: string | null = null;
     if (resolvedSlug) {
-      const pRes = await client.query<{ id: string }>(
-        'SELECT id FROM supported_platforms WHERE slug = $1 LIMIT 1',
+      const pRes = await client.query<{ id: string; auto_accept_support: string | null }>(
+        'SELECT id, auto_accept_support FROM supported_platforms WHERE slug = $1 LIMIT 1',
         [resolvedSlug]
       );
       platformId = pRes.rows[0]?.id ?? null;
+      platformAutoAcceptSupport = pRes.rows[0]?.auto_accept_support ?? null;
     }
 
     const istDateStr = toIstDateString(tsCheck.timestamp);
@@ -547,8 +638,11 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
          dedupe_fingerprint, detected_fare_paise, currency, pickup_area, destination_area,
          distance_km, duration_min, fare_per_km_inr, extraction_confidence, parsing_status,
          route_match_status, opportunity_score, classification, is_eligible, processing_status,
-         driver_status, algorithm_version, scoring_explanation, notification_timestamp)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'INR', $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24)
+         driver_status, algorithm_version, scoring_explanation, notification_timestamp,
+         match_decision, decision_reason, ride_category, pickup_distance_km, offer_expires_at,
+         auto_accept_status, auto_accept_recorded_at, pickup_eta_min, estimated_earnings_per_hour_inr)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'INR', $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24,
+               $25, $26, $27, $28, $29, $30, CASE WHEN $30::text IS NULL THEN NULL ELSE NOW() END, $31, $32)
        RETURNING id, detected_at`,
       [
         userId,
@@ -575,6 +669,14 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         evaluated.algorithmVersion,
         JSON.stringify(evaluated.explanation),
         tsCheck.timestamp,
+        input.matchDecision ?? null,
+        input.decisionReason ?? null,
+        input.rideCategory ?? null,
+        input.pickupDistanceKm ?? null,
+        input.offerExpiresInSec ? new Date(tsCheck.timestamp.getTime() + input.offerExpiresInSec * 1000) : null,
+        sanitizeAutoAcceptStatus(input.autoAcceptStatus, platformAutoAcceptSupport),
+        input.pickupEtaMin ?? null,
+        evaluated.estimatedEarningsPerHourInr ?? null,
       ]
     );
 
@@ -646,7 +748,8 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       algorithmVersion: evaluated.algorithmVersion,
       explanation: evaluated.explanation,
       isEligible: finalEligible,
-      shouldAlertDriver: finalEligible,
+      shouldAlertDriver: finalEligible && !late,
+      deliveredLate: late,
       status: activityStatus,
       activityDateIst: istDateStr,
       receivedAt: new Date(notifRes.rows[0].received_at).toISOString(),
@@ -687,11 +790,20 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
 
 export async function ingestRideNotificationBatch(
   userId: string,
-  notifications: IngestRideNotificationInput[]
+  notifications: Array<IngestRideNotificationInput & { deliveredLate?: boolean }>
 ) {
-  const results = [];
-  for (const item of notifications) {
-    results.push(await ingestRideNotification(userId, item));
+  const results: Array<Record<string, unknown> & { accepted: boolean; duplicate?: boolean; shouldAlertDriver?: boolean }> = [];
+  for (const { deliveredLate, ...item } of notifications) {
+    try {
+      results.push(await ingestRideNotification(userId, item, { deliveredLate }));
+    } catch (err) {
+      // One bad item (stale, invalid) must not block the rest of a buffered batch.
+      if (err instanceof AppError && err.statusCode < 500) {
+        results.push({ accepted: false, duplicate: false, shouldAlertDriver: false, reason: err.code });
+      } else {
+        throw err;
+      }
+    }
   }
   return {
     processedCount: results.length,

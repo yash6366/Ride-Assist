@@ -100,6 +100,11 @@ class RideNotificationListenerService : NotificationListenerService() {
             activeListener = null
         }
         super.onListenerDisconnected()
+        // OEM battery managers (HyperOS, ColorOS, FuntouchOS) unbind listeners in the background. Ask the system
+        // to rebind (official API, throttled); this only works while notification access is still granted.
+        if (RideAssistConfigStore.isAssistantActive(this)) {
+            requestRebindSafely(applicationContext, force = true)
+        }
     }
 
     private fun emitListenerConnectionState(connected: Boolean) {
@@ -115,6 +120,7 @@ class RideNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
+        sbn.packageName?.let { RideOfferLauncher.store.forgetOffer(it, key) }
         deduplicator.removeKey(key)
         RideDetectionEngine.removeNotificationKey(key)
         pendingAlertsByKey.remove(key)?.let { runnable ->
@@ -171,18 +177,7 @@ class RideNotificationListenerService : NotificationListenerService() {
         val minFare = RideAssistConfigStore.getMinimumFare(this)
         val comparisonMethod = RideAssistConfigStore.getComparisonMethod(this)
         val delaySeconds = RideAssistConfigStore.getNotificationDelaySeconds(this)
-        val smartConfig = SmartFilterConfig(
-            minimumFareInr = minFare,
-            maximumFareInr = RideAssistConfigStore.getMaximumFare(this),
-            fareComparisonMethod = comparisonMethod,
-            locationFilterEnabled = RideAssistConfigStore.isLocationFilterEnabled(this),
-            fromLocation = RideAssistConfigStore.getFromLocation(this),
-            toLocation = RideAssistConfigStore.getToLocation(this),
-            minimumFarePerKmInr = RideAssistConfigStore.getMinimumFarePerKm(this),
-            maxDistanceKm = RideAssistConfigStore.getMaxDistanceKm(this),
-            maxDurationMin = RideAssistConfigStore.getMaxDurationMin(this),
-            minimumOpportunityScore = RideAssistConfigStore.getMinimumOpportunityScore(this)
-        )
+        val smartConfig = RideAssistConfigStore.buildSmartFilterConfig(this)
 
         val evaluated = RideAssistOpportunityEngine.evaluateOpportunity(
             packageName = pkg,
@@ -212,7 +207,7 @@ class RideNotificationListenerService : NotificationListenerService() {
             acceptActionLabel = null,
             screenType = ScreenInspectionType.NOTIFICATION_ONLY
         )
-        if (detectionResult.duplicate) {
+        if (detectionResult.duplicate || detectionResult.alreadyAlerted) {
             RideAssistConfigStore.recordDiagnosticEvent(
                 this,
                 ParsingStatus.DUPLICATE_NOTIFICATION,
@@ -231,7 +226,25 @@ class RideNotificationListenerService : NotificationListenerService() {
 
         RideAssistConfigStore.recordDiagnosticEvent(this, evaluated.parsingStatus, evaluated.platformSlug, now)
 
-        val finalEligible = evaluated.shouldAlertDriver
+        val match = SmartMatchDecider.decide(evaluated, platformEnabled = true, detectedAtMs = sbn.postTime, nowMs = now)
+        // Only authorized integrations can accept; none exist today, so this resolves to
+        // UNSUPPORTED_FOR_AUTO_ACCEPT / DISABLED_BY_DRIVER and the driver accepts manually.
+        val autoAccept = AutoAcceptCoordinator.shared.attempt(
+            offerKey = fingerprint,
+            externalOfferId = null,
+            platformSlug = evaluated.platformSlug,
+            decision = match.decision,
+            autoAcceptEnabled = RideAssistConfigStore.isAutoAcceptAuthorized(this),
+            entitled = RideAssistConfigStore.hasValidEntitlement(this),
+            emergencyStopped = RideAssistConfigStore.isEmergencyStopped(this),
+            offerDeadlineMs = evaluated.offerExpiresInSec?.let { sbn.postTime + it * 1000L }
+        )
+        SmartMatchState.record(evaluated.platformName, fareInr, match, autoAccept, now)
+        // Keep the ride app's own tap target so "Open offer" lands on this offer (driver still taps Accept).
+        if (match.decision != SmartMatchDecision.PLATFORM_UNSUPPORTED && match.decision != SmartMatchDecision.EXPIRED) {
+            RideOfferLauncher.remember(pkg, sbn.key ?: fingerprint, sbn.notification.contentIntent, now)
+        }
+        val finalEligible = evaluated.shouldAlertDriver && match.decision == SmartMatchDecision.MATCHED
 
         val eventPayload = Arguments.createMap().apply {
             putString("platformSlug", evaluated.platformSlug)
@@ -259,6 +272,14 @@ class RideNotificationListenerService : NotificationListenerService() {
             if (evaluated.farePerKmInr != null) putDouble("farePerKmInr", evaluated.farePerKmInr)
             putString("dedupeKey", fingerprint)
             putString("receivedAt", evaluated.notificationTimestamp)
+            putString("matchDecision", match.decision.name)
+            putString("decisionReason", match.reason.take(200))
+            putString("autoAcceptStatus", autoAccept.status.name)
+            if (evaluated.rideCategory != null) putString("rideCategory", evaluated.rideCategory)
+            if (evaluated.pickupDistanceKm != null) putDouble("pickupDistanceKm", evaluated.pickupDistanceKm)
+            if (evaluated.offerExpiresInSec != null) putInt("offerExpiresInSec", evaluated.offerExpiresInSec)
+            if (evaluated.pickupEtaMin != null) putInt("pickupEtaMin", evaluated.pickupEtaMin)
+            if (evaluated.estimatedEarningsPerHourInr != null) putDouble("estimatedEarningsPerHourInr", evaluated.estimatedEarningsPerHourInr)
         }
         RideAssistEventBus.emit("RideAssistNotificationDetected", eventPayload)
 

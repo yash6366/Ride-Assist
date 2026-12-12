@@ -35,6 +35,18 @@ data class SmartFilterConfig(
     val maxDistanceKm: Double? = null,
     val maxDurationMin: Int? = null,
     val minimumOpportunityScore: Int = 0,
+    /** Max distance from the driver to the pickup point (dead kilometres). Null = no limit. */
+    val maxPickupDistanceKm: Double? = null,
+    /** Minimum trip (drop) distance. Null = no limit. */
+    val minTripDistanceKm: Double? = null,
+    /** Canonical categories the driver wants (RideAssistFareParser.RIDE_CATEGORIES). Empty = any. */
+    val preferredRideCategories: Set<String> = emptySet(),
+    /** Minimum estimated earnings per hour (fare ÷ (pickup ETA + trip time)). Null = no limit. */
+    val minEarningsPerHourInr: Double? = null,
+    /** Zone / locality names to exclude from automatic acceptance or matching. */
+    val excludedZones: Set<String> = emptySet(),
+    /** Active driver profile ID used for acceptance rules & audit attribution. */
+    val activeDriverProfileId: String? = null,
     val weights: ScoringWeights = ScoringWeights()
 )
 
@@ -70,7 +82,15 @@ data class EvaluatedRideOpportunity(
     val shouldAlertDriver: Boolean,
     val processingStatus: String,
     val explanation: ScoringExplanation,
-    val notificationTimestamp: String
+    val notificationTimestamp: String,
+    val pickupDistanceKm: Double? = null,
+    val rideCategory: String? = null,
+    /** Seconds the offer stays open, only when the notification states it. */
+    val offerExpiresInSec: Int? = null,
+    /** Minutes to reach the pickup, only when the notification states it. */
+    val pickupEtaMin: Int? = null,
+    /** Fare ÷ (pickup ETA + trip time) in ₹/hour; null unless BOTH times are shown (never estimated). */
+    val estimatedEarningsPerHourInr: Double? = null
 )
 
 enum class DedupeDecision {
@@ -187,52 +207,21 @@ class OpportunityEventDeduplicator(
  * Maintains exact deterministic parity with Backend TypeScript and Mobile TypeScript.
  */
 object RideAssistOpportunityEngine {
+    /**
+     * Estimated ₹/hour for the driver's time on this offer: fare ÷ (minutes to pickup + trip minutes).
+     * Returns null unless both times were shown — a missing pickup ETA would overstate the rate.
+     */
+    fun estimateEarningsPerHourInr(farePaise: Long?, pickupEtaMin: Int?, tripDurationMin: Int?): Double? {
+        if (farePaise == null || farePaise <= 0 || pickupEtaMin == null || tripDurationMin == null) return null
+        val totalMin = pickupEtaMin + tripDurationMin
+        if (pickupEtaMin < 0 || tripDurationMin <= 0 || totalMin <= 0) return null
+        return Math.round((farePaise / 100.0) * 60.0 / totalMin * 100.0) / 100.0
+    }
+
     const val ALGORITHM_VERSION = "phase3-v1.0.0"
     private const val STRONG_MATCH_MIN = 80
     private const val GOOD_MATCH_MIN = 60
 
-    private val DISTANCE_KM_REGEX = Regex("""\b(\d{1,3}(?:\.\d{1,2})?)\s*(?:km|kms|kilometers?|kilometres?)\b""", RegexOption.IGNORE_CASE)
-    private val DISTANCE_M_REGEX = Regex("""\b(\d{2,5})\s*(?:m|meters?|metres?)\b(?!\s*in)""", RegexOption.IGNORE_CASE)
-    private val DURATION_HR_MIN_REGEX = Regex("""\b(\d{1,2})\s*(?:hr|hrs|hour|hours)\s*(?:(\d{1,2})\s*(?:min|mins|minute|minutes))?\b""", RegexOption.IGNORE_CASE)
-    private val DURATION_MIN_REGEX = Regex("""\b(\d{1,3})\s*(?:min|mins|minute|minutes)\b""", RegexOption.IGNORE_CASE)
-
-    fun extractDistanceKm(title: String?, body: String?): Double? {
-        val text = "${title.orEmpty()} ${body.orEmpty()}".trim()
-        if (text.isEmpty()) return null
-        val kmMatch = DISTANCE_KM_REGEX.find(text)
-        if (kmMatch != null) {
-            val v = kmMatch.groupValues[1].toDoubleOrNull()
-            if (v != null && v.isFinite() && v > 0.0 && v <= 1000.0) {
-                return round(v * 100.0) / 100.0
-            }
-        }
-        val mMatch = DISTANCE_M_REGEX.find(text)
-        if (mMatch != null) {
-            val meters = mMatch.groupValues[1].toDoubleOrNull()
-            if (meters != null && meters.isFinite() && meters >= 100.0 && meters <= 50000.0) {
-                return round((meters / 1000.0) * 100.0) / 100.0
-            }
-        }
-        return null
-    }
-
-    fun extractDurationMin(title: String?, body: String?): Int? {
-        val text = "${title.orEmpty()} ${body.orEmpty()}".trim()
-        if (text.isEmpty()) return null
-        val hrMatch = DURATION_HR_MIN_REGEX.find(text)
-        if (hrMatch != null) {
-            val hrs = hrMatch.groupValues[1].toIntOrNull() ?: 0
-            val mins = hrMatch.groupValues[2].toIntOrNull() ?: 0
-            val total = hrs * 60 + mins
-            if (total in 1..1440) return total
-        }
-        val minMatch = DURATION_MIN_REGEX.find(text)
-        if (minMatch != null) {
-            val mins = minMatch.groupValues[1].toIntOrNull() ?: 0
-            if (mins in 1..1440) return mins
-        }
-        return null
-    }
 
     fun computeFarePerKmInr(farePaise: Long?, distanceKm: Double?): Double? {
         if (farePaise == null || farePaise <= 0L) return null
@@ -257,8 +246,14 @@ object RideAssistOpportunityEngine {
             toLocation = config.toLocation
         )
 
-        val distanceKm = extractDistanceKm(title, body)
-        val durationMin = extractDurationMin(title, body)
+        // Platform-specific parser keeps the trip leg and the pickup leg apart (fare/km uses the trip leg only).
+        val metrics = RideAssistFareParser.parserForPackage(packageName).extractMetrics(title, body)
+        val distanceKm = metrics.tripDistanceKm
+        val durationMin = metrics.tripDurationMin
+        val pickupDistanceKm = metrics.pickupDistanceKm
+        val pickupEtaMin = metrics.pickupEtaMin
+        val rideCategory = RideAssistFareParser.extractRideCategory(title, body)
+        val offerExpiresInSec = RideAssistFareParser.extractOfferExpirySeconds(title, body)
 
         if (parsed.parsingStatus == ParsingStatus.PROMOTIONAL_NOTIFICATION) {
             return EvaluatedRideOpportunity(
@@ -402,6 +397,16 @@ object RideAssistOpportunityEngine {
             }
         }
 
+        if (config.maxPickupDistanceKm != null && config.maxPickupDistanceKm > 0.0) {
+            if (pickupDistanceKm == null) {
+                incompleteRequiredData = true
+                reasons.add("Pickup distance unavailable — cannot verify max ${config.maxPickupDistanceKm} km pickup limit.")
+            } else if (pickupDistanceKm > config.maxPickupDistanceKm) {
+                hardRejected = true
+                reasons.add("Pickup is $pickupDistanceKm km away, beyond your max ${config.maxPickupDistanceKm} km.")
+            }
+        }
+
         if (config.maxDurationMin != null && config.maxDurationMin > 0) {
             if (durationMin == null) {
                 incompleteRequiredData = true
@@ -409,6 +414,37 @@ object RideAssistOpportunityEngine {
             } else if (durationMin > config.maxDurationMin) {
                 hardRejected = true
                 reasons.add("Trip duration $durationMin min exceeds max ${config.maxDurationMin} min.")
+            }
+        }
+
+        if (config.minTripDistanceKm != null && config.minTripDistanceKm > 0.0) {
+            if (distanceKm == null) {
+                incompleteRequiredData = true
+                reasons.add("Trip distance unavailable — cannot verify min ${config.minTripDistanceKm} km trip.")
+            } else if (distanceKm < config.minTripDistanceKm) {
+                hardRejected = true
+                reasons.add("Trip distance $distanceKm km is below your min ${config.minTripDistanceKm} km.")
+            }
+        }
+
+        val earningsPerHour = estimateEarningsPerHourInr(farePaise, pickupEtaMin, durationMin)
+        if (config.minEarningsPerHourInr != null && config.minEarningsPerHourInr > 0.0) {
+            if (earningsPerHour == null) {
+                incompleteRequiredData = true
+                reasons.add("Pickup or trip time not shown — cannot verify min ₹${config.minEarningsPerHourInr}/hour.")
+            } else if (earningsPerHour < config.minEarningsPerHourInr) {
+                hardRejected = true
+                reasons.add("Estimated ₹$earningsPerHour/hour is below your min ₹${config.minEarningsPerHourInr}/hour.")
+            }
+        }
+
+        if (config.preferredRideCategories.isNotEmpty()) {
+            if (rideCategory == null) {
+                incompleteRequiredData = true
+                reasons.add("Ride category not shown — cannot verify your preferred categories.")
+            } else if (rideCategory !in config.preferredRideCategories) {
+                hardRejected = true
+                reasons.add("Category '$rideCategory' is not in your preferred categories.")
             }
         }
 
@@ -538,7 +574,12 @@ object RideAssistOpportunityEngine {
                 reasons = reasons,
                 missingFields = missingFields
             ),
-            notificationTimestamp = parsed.notificationTimestamp
+            notificationTimestamp = parsed.notificationTimestamp,
+            pickupDistanceKm = pickupDistanceKm,
+            rideCategory = rideCategory,
+            offerExpiresInSec = offerExpiresInSec,
+            pickupEtaMin = pickupEtaMin,
+            estimatedEarningsPerHourInr = earningsPerHour
         )
     }
 }

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -67,6 +68,70 @@ object RideAssistAlertNotifier {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    private const val ENTITLEMENT_NOTICE_ID = 41_007
+    private const val ACCESSIBILITY_NOTICE_ID = 41_008
+
+    /**
+     * Shown when the floating assistant stops because the signed access lease ran out (for example the phone was
+     * offline longer than the grace period, or the app process was killed so the 10-minute JS refresh stopped).
+     * The lease is never refreshed natively: doing so would race the JS refresh-token rotation and trigger
+     * reuse revocation. Opening the app refreshes it.
+     */
+    fun postAccessibilityPausedNotice(context: Context) {
+        ensureChannels(context)
+        if (!canPostNotifications(context)) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context, ACCESSIBILITY_NOTICE_ID, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_FOREGROUND)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("On-screen reading paused")
+            .setContentText("RideAssist can't read the ride app screen right now. Notification alerts still work. Re-enable the accessibility service to resume on-screen detection.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "RideAssist can't read the ride app screen right now. Notification alerts still work. Re-enable the accessibility service to resume on-screen detection."
+                )
+            )
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(ACCESSIBILITY_NOTICE_ID, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS revoked between the check and the call.
+        }
+    }
+
+    fun postAssistantPausedNotice(context: Context) {
+        ensureChannels(context)
+        if (!canPostNotifications(context)) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context, ENTITLEMENT_NOTICE_ID, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_FOREGROUND)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("RideAssist paused")
+            .setContentText("Ride alerts stopped. Open RideAssist to reconnect and resume.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(ENTITLEMENT_NOTICE_ID, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS revoked between the check and the call.
+        }
+    }
+
     fun postEligibleRideAlert(
         context: Context,
         platformName: String,
@@ -94,7 +159,8 @@ object RideAssistAlertNotifier {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
 
-        val pendingIntent = PendingIntent.getActivity(
+        // Prefer the ride app's own offer notification target: tapping our alert opens the offer itself.
+        val pendingIntent = RideOfferLauncher.currentOfferIntent(packageName) ?: PendingIntent.getActivity(
             context,
             packageName.hashCode(),
             launchIntent,

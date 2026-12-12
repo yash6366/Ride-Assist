@@ -3,6 +3,9 @@ import { query, QueryExecutor, withTransaction } from '../config/database';
 import { env } from '../config/env';
 import { AppError } from '../utils/errors';
 
+/** Must stay <= Android MAX_ALLOWED_REMAINING_SECONDS (366 days). */
+export const MAX_LEASE_REMAINING_SECONDS = 365 * 24 * 3600;
+
 export type SubscriptionStatus =
   | 'trial'
   | 'active'
@@ -347,8 +350,13 @@ export async function getAuthoritativeSubscription(
       remainingSeconds = 0;
     }
 
+    // The Android verifier rejects leases with remainingSeconds > 366 days (RideAssistConfigStore
+    // MAX_ALLOWED_REMAINING_SECONDS). Long subscriptions (yearly + admin extension) would lock paying users
+    // out, so cap the lease; it is re-issued on every refresh, so no paid time is lost.
+    const leaseRemainingSeconds = Math.min(remainingSeconds, MAX_LEASE_REMAINING_SECONDS);
+
     const maxOfflineGraceSeconds = hasAccess
-      ? Math.min(remainingSeconds, env.ENTITLEMENT_OFFLINE_GRACE_SECONDS)
+      ? Math.min(leaseRemainingSeconds, env.ENTITLEMENT_OFFLINE_GRACE_SECONDS)
       : 0;
 
     const lease = signEntitlementLease({
@@ -363,7 +371,7 @@ export async function getAuthoritativeSubscription(
       issuedAtMs: serverNowMs,
       serverNowMs,
       expiresAtMs: hasAccess ? expiresAtMs : 0,
-      remainingSeconds,
+      remainingSeconds: leaseRemainingSeconds,
       maxOfflineGraceSeconds,
     });
 
@@ -406,6 +414,14 @@ export async function activatePaidSubscriptionInTx(
     throw new AppError('Subscription plan not found.', 404, 'PLAN_NOT_FOUND');
   }
 
+  // Unused PAID time (status 'active', not free trials) carries over so renewing early never loses days.
+  const carryRes = await client.query<{ expires_at: Date }>(
+    `SELECT expires_at FROM user_subscriptions
+     WHERE user_id = $1 AND status = 'active' AND expires_at > NOW()
+     ORDER BY expires_at DESC LIMIT 1`,
+    [userId]
+  );
+
   // Supersede any previous active or trial subscription cleanly so single-active constraint holds
   await client.query(
     `UPDATE user_subscriptions
@@ -416,7 +432,12 @@ export async function activatePaidSubscriptionInTx(
 
   const nowRes = await client.query<{ server_now: Date }>('SELECT NOW() AS server_now');
   const startsAt = new Date(nowRes.rows[0].server_now);
-  const expiresAt = new Date(startsAt.getTime() + Number(plan.duration_hours) * 3600 * 1000);
+  const carriedOverMs = carryRes.rows[0]
+    ? Math.max(0, new Date(carryRes.rows[0].expires_at).getTime() - startsAt.getTime())
+    : 0;
+  const expiresAt = new Date(
+    startsAt.getTime() + Number(plan.duration_hours) * 3600 * 1000 + carriedOverMs
+  );
 
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO user_subscriptions

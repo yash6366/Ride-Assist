@@ -156,6 +156,24 @@ apiClient.interceptors.response.use(
   }
 );
 
+/** Smart Match reporting from /admin/diagnostics (see backend summarizeSmartMatch). */
+export interface SmartMatchSummary {
+  offersWithDecision: number;
+  decisionCounts: Record<string, number>;
+  matchingAccuracy: {
+    driverJudgedOffers: number;
+    agreementRate: number | null;
+    matchedButDriverDeclined: number;
+    notMatchedButDriverAccepted: number;
+  };
+  autoAccept: {
+    statusCounts: Record<string, number>;
+    authorizedAttempts: number;
+    verifiedAcceptances: number;
+    unsupportedPlatformOffers: number;
+  };
+}
+
 export const adminApi = {
   // Authentication & Session
   async login(email: string, password: string): Promise<{ accessToken: string; admin: AdminUser }> {
@@ -198,12 +216,32 @@ export const adminApi = {
     };
   },
 
-  async logout(): Promise<void> {
+  /**
+   * Revokes the server session and clears the refresh cookie. /auth/logout needs a valid access token,
+   * which is usually expired after 15 idle minutes, so refresh once via the cookie and retry. Never throws:
+   * local state must always be cleared even if the server is unreachable.
+   */
+  async logout(): Promise<{ serverRevoked: boolean }> {
+    let serverRevoked = false;
     try {
       await apiClient.post('/auth/logout', {});
+      serverRevoked = true;
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.status === 401) {
+        const fresh = await refreshAccessTokenViaCookie();
+        if (fresh) {
+          try {
+            await apiClient.post('/auth/logout', {}, { headers: { Authorization: `Bearer ${fresh}` } });
+            serverRevoked = true;
+          } catch {
+            serverRevoked = false;
+          }
+        }
+      }
     } finally {
       setAccessToken(null);
     }
+    return { serverRevoked };
   },
 
   async listSessions(): Promise<ActiveSessionRecord[]> {
@@ -327,6 +365,7 @@ export const adminApi = {
   },
 
   async getSmartDiagnostics(): Promise<{
+    smartMatch?: SmartMatchSummary;
     algorithmVersion: string;
     totalEvaluatedOpportunities: number;
     averageScore: number;

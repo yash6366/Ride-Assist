@@ -1,4 +1,5 @@
 import { apiRequest } from './api'
+import { orderAccessHeaders } from '../lib/orderAccess'
 
 /** Backend: GET /website/payments/orders/:orderId/status */
 export type OrderStatus = {
@@ -13,6 +14,8 @@ export type OrderStatus = {
   planCode: string
   planName: string
   couponCode: string | null
+  /** True when a code exists but this browser does not hold the order access token. */
+  couponWithheld?: boolean
   couponExpiresAt: string | null
   /** Whether the code was also sent to the buyer's WhatsApp number */
   whatsappDelivery: 'sent' | 'failed' | 'pending' | 'not_configured' | null
@@ -21,5 +24,8 @@ export type OrderStatus = {
 }
 
 export function getOrderStatus(orderId: string, signal?: AbortSignal) {
-  return apiRequest<OrderStatus>(`/website/payments/orders/${encodeURIComponent(orderId)}/status`, { signal })
+  return apiRequest<OrderStatus>(`/website/payments/orders/${encodeURIComponent(orderId)}/status`, {
+    signal,
+    headers: orderAccessHeaders(orderId),
+  })
 }

@@ -121,7 +121,8 @@ gradle.taskGraph.whenReady { graph ->
         logger.warn("WARNING: RIDEASSIST_ENTITLEMENT_PUBLIC_KEY is not set. This debug build cannot verify " +
             "subscriptions, so redeeming a coupon will fail with 'entitlement verification failed'.")
     }
-    if (graph.allTasks.any { it.name.toLowerCase().contains("release") }) {
+    // `clean` schedules externalNativeBuildCleanRelease; only tasks that build release artifacts need signing.
+    if (graph.allTasks.any { def n = it.name.toLowerCase(); n.contains("release") && !n.contains("clean") }) {
         if (!hasReleaseSigning) {
             throw new GradleException(
                 "Release build blocked: set RIDEASSIST_UPLOAD_STORE_FILE, RIDEASSIST_UPLOAD_STORE_PASSWORD, " +

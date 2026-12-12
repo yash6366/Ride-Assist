@@ -97,6 +97,8 @@ class RideAssistForegroundService : Service() {
     private var statusBadge: TextView? = null
     private var fareRuleText: TextView? = null
     private var routeText: TextView? = null
+    private var smartMatchText: TextView? = null
+    private var pauseBtn: TextView? = null
     private var alertCard: LinearLayout? = null
     private var alertTitleText: TextView? = null
     private var alertSubText: TextView? = null
@@ -125,6 +127,8 @@ class RideAssistForegroundService : Service() {
                 RideAssistConfigStore.setFloatingEnabled(this@RideAssistForegroundService, false)
                 if (!RideAssistConfigStore.hasValidEntitlement(this@RideAssistForegroundService)) {
                     RideAssistConfigStore.setAssistantActive(this@RideAssistForegroundService, false)
+                    // Don't fail silently mid-shift: tell the driver why alerts stopped and how to resume.
+                    RideAssistAlertNotifier.postAssistantPausedNotice(this@RideAssistForegroundService)
                 }
                 stopServiceCleanly()
                 return
@@ -235,7 +239,7 @@ class RideAssistForegroundService : Service() {
                     drop = intent.getStringExtra("dropInfo")
                 )
                 emitOverlayState(true)
-                return START_NOT_STICKY
+                return START_STICKY
             }
             ACTION_EXPAND -> {
                 panelExpanded = true
@@ -245,7 +249,9 @@ class RideAssistForegroundService : Service() {
         updateUiState()
         updateForegroundNotification()
         emitOverlayState(true)
-        return START_NOT_STICKY
+        // STICKY: if Android reclaims the process mid-shift, the system recreates the service (null intent);
+        // the overlay-permission + signed-lease checks above run again before anything is shown.
+        return START_STICKY
     }
 
     private fun emitOverlayState(running: Boolean) {
@@ -688,9 +694,9 @@ class RideAssistForegroundService : Service() {
 
         // Confirm / Accept Ride Row (large 48dp accessible control)
         val confirmButton = makeActionButton(
-            label = "Confirm & Accept Ride",
+            label = "Open ride app to accept",
             bgHex = "#059669",
-            a11yDescription = "Confirm and accept the current eligible ride request",
+            a11yDescription = "Open the ride app so you can accept this ride yourself",
             minHeightDp = 48
         ) {
             val activeReq = RideDetectionEngine.getCurrentRequest()
@@ -702,11 +708,7 @@ class RideAssistForegroundService : Service() {
                         manualConfirm = true
                     )
                 } else {
-                    val targetPkg = activeReq.packageName
-                    val launch = packageManager.getLaunchIntentForPackage(targetPkg)
-                    if (launch != null) {
-                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        startActivity(launch)
+                    if (RideOfferLauncher.openOffer(this@RideAssistForegroundService, activeReq.packageName)) {
                         panelExpanded = false
                         updateUiState()
                     }
@@ -850,10 +852,7 @@ class RideAssistForegroundService : Service() {
             val targetPkg = lastAlertPackage
                 ?: RideAssistConfigStore.getEnabledPackages(this@RideAssistForegroundService).firstOrNull()
             if (targetPkg != null) {
-                val launch = packageManager.getLaunchIntentForPackage(targetPkg)
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    startActivity(launch)
+                if (RideOfferLauncher.openOffer(this@RideAssistForegroundService, targetPkg)) {
                     panelExpanded = false
                     updateUiState()
                 } else {
@@ -914,12 +913,39 @@ class RideAssistForegroundService : Service() {
         container.addView(bubble)
         container.addView(panel)
 
+        val smartMatchTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        val pauseButton = makeActionButton("Pause alerts", "#1E293B", "#E2E8F0", "#334155") {
+            val ctx = this@RideAssistForegroundService
+            if (RideAssistConfigStore.isAlertsSnoozed(ctx)) {
+                RideAssistConfigStore.clearSnooze(ctx)
+            } else {
+                RideAssistConfigStore.snoozeAlerts(ctx, RideAssistConfigStore.getAlertSnoozeMinutes(ctx))
+                RideNotificationListenerService.cancelAllPendingAlerts()
+            }
+            updateUiState()
+            updateForegroundNotification()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+
         panel.addView(headerRow)
         panel.addView(fareCard)
+        panel.addView(smartMatchTv)
         panel.addView(alertBox)
         panel.addView(confirmButton)
         panel.addView(a11yRow)
         panel.addView(primaryActionsRow)
+        panel.addView(pauseButton)
         panel.addView(emergencyButton)
         panel.addView(openDashboardBtn)
 
@@ -930,6 +956,8 @@ class RideAssistForegroundService : Service() {
         statusBadge = statusTv
         fareRuleText = fareRuleTv
         routeText = routeTv
+        smartMatchText = smartMatchTv
+        pauseBtn = pauseButton
         alertCard = alertBox
         alertTitleText = alertTitleTv
         alertSubText = alertSubTv
@@ -1037,11 +1065,27 @@ class RideAssistForegroundService : Service() {
         }
         (bubbleDot?.background as? GradientDrawable)?.setColor(Color.parseColor(accentHex))
         (bubbleContainer?.background as? GradientDrawable)?.setStroke(dp(2), Color.parseColor(accentHex))
+        val paused = RideAssistConfigStore.isAlertsSnoozed(this)
         bubbleLabel?.text = when {
             emergency -> "STOPPED"
-            active -> "$op₹$minFare"
+            active && paused -> "PAUSED"
+            active -> SmartMatchState.lastFareInr?.let { "₹${Math.round(it)}" } ?: "$op₹$minFare"
             else -> "OFF"
         }
+        pauseBtn?.text = if (paused) "Resume alerts" else "Pause alerts (${RideAssistConfigStore.getAlertSnoozeMinutes(this)} min)"
+        val autoAcceptOn = RideAssistConfigStore.isAutoAcceptAuthorized(this)
+        val autoLine = when {
+            !autoAcceptOn -> "Auto-accept: OFF — you accept in the ride app"
+            SmartMatchState.lastAutoAcceptStatus == AutoAcceptStatus.ACCEPTED_VERIFIED -> "Auto-accept: last ride accepted (confirmed)"
+            AuthorizedPlatformBoundary.getCapabilityRegistry().none { AuthorizedPlatformBoundary.autoAcceptSupport(it.platformSlug) == "AUTHORIZED" } ->
+                "Auto-accept: ON, but no platform offers an authorized integration — accept manually"
+            else -> "Auto-accept: ON (authorized platforms only)"
+        }
+        val lastLine = SmartMatchState.lastDecision?.let { d ->
+            val fare = SmartMatchState.lastFareInr?.let { "₹${Math.round(it)} " } ?: ""
+            "Last: $fare${SmartMatchState.lastPlatformName ?: ""} — ${d.name.replace('_', ' ')}: ${SmartMatchState.lastReason ?: ""}"
+        } ?: "Last: no offers yet"
+        smartMatchText?.text = "$autoLine\n$lastLine"
         bubbleContainer?.contentDescription = when {
             emergency -> "RideAssist emergency stopped. Double tap to expand and resume."
             active -> "RideAssist active, minimum fare $minFare rupees. Double tap to expand controls."
@@ -1110,9 +1154,9 @@ class RideAssistForegroundService : Service() {
             curReq.isEligible && curReq.state == RideRequestState.AWAITING_CONFIRMATION
         confirmAcceptBtn?.visibility = if (showConfirm) View.VISIBLE else View.GONE
         confirmAcceptBtn?.text = if (curReq?.hasAcceptAction == true) {
-            "Confirm & Accept (${curReq.acceptActionLabel ?: "Accept"})"
+            "Open ride app — tap '${curReq.acceptActionLabel ?: "Accept"}' yourself"
         } else {
-            "Open & Confirm Manually"
+            "Open ride app to accept"
         }
 
         emergencyStopBtn?.text = if (emergency) "Clear Emergency Stop" else "EMERGENCY STOP"

@@ -57,6 +57,14 @@ export interface SmartFilterPreferences {
   toLocation?: string | null;
   minimumFarePerKmInr?: number | null;
   maxDistanceKm?: number | null;
+  /** Max distance from driver to pickup (km). */
+  maxPickupDistanceKm?: number | null;
+  /** Min trip distance (km). */
+  minTripDistanceKm?: number | null;
+  /** Min estimated earnings per hour (₹). */
+  minEarningsPerHourInr?: number | null;
+  /** Canonical ride categories; empty = any. */
+  preferredRideCategories?: string[] | null;
   maxDurationMin?: number | null;
   minimumOpportunityScore?: number;
   scoringWeights?: Partial<ScoringWeights> | null;
@@ -73,6 +81,11 @@ export interface SmartOpportunityInput {
   dropInfo?: string | null;
   estimatedDistanceKm?: number | null;
   estimatedDurationMin?: number | null;
+  /** Extracted on the device (the server never receives raw text); validated by the API schema. */
+  pickupDistanceKm?: number | null;
+  /** Minutes to reach the pickup, as shown in the offer (device-extracted). */
+  pickupEtaMin?: number | null;
+  rideCategory?: string | null;
   notificationTimestamp?: string | null;
   detectedAt?: string | null;
   isDuplicate?: boolean;
@@ -107,6 +120,8 @@ export interface EvaluatedRideOpportunity {
   distanceKm: number | null;
   durationMin: number | null;
   farePerKmInr: number | null;
+  /** fare ÷ (pickup ETA + trip minutes); null unless both were shown. */
+  estimatedEarningsPerHourInr?: number | null;
   extractionConfidence: number;
   parsingStatus: NotificationParsingStatus;
   routeMatchStatus: RouteMatchStatus;
@@ -182,6 +197,18 @@ export function extractDurationMin(title?: string | null, body?: string | null):
 /**
  * Computes fare per kilometre using integer paise strictly when reliable distance >= 0.5 km exists.
  */
+/** fare ÷ (pickup ETA + trip minutes) in ₹/hour; null unless both times are known (never estimated). */
+export function estimateEarningsPerHourInr(
+  farePaise: number | null,
+  pickupEtaMin: number | null,
+  tripDurationMin: number | null
+): number | null {
+  if (farePaise === null || farePaise <= 0 || pickupEtaMin === null || tripDurationMin === null) return null;
+  if (pickupEtaMin < 0 || tripDurationMin <= 0) return null;
+  const total = pickupEtaMin + tripDurationMin;
+  return Math.round(((farePaise / 100) * 60 * 100) / total) / 100;
+}
+
 export function computeFarePerKmInr(farePaise: number | null, distanceKm: number | null): number | null {
   if (farePaise === null || farePaise <= 0) return null;
   if (distanceKm === null || !Number.isFinite(distanceKm) || distanceKm < 0.5) return null;
@@ -500,6 +527,53 @@ export function evaluateSmartRideOpportunity(
     }
   }
 
+  if (prefs.minTripDistanceKm !== null && prefs.minTripDistanceKm !== undefined && prefs.minTripDistanceKm > 0) {
+    if (distanceKm === null) {
+      incompleteRequiredData = true;
+      reasons.push(`Trip distance unavailable — cannot verify min ${prefs.minTripDistanceKm} km trip.`);
+    } else if (distanceKm < prefs.minTripDistanceKm) {
+      hardRejected = true;
+      reasons.push(`Trip distance ${distanceKm} km is below your min ${prefs.minTripDistanceKm} km.`);
+    }
+  }
+
+  if (prefs.maxPickupDistanceKm !== null && prefs.maxPickupDistanceKm !== undefined && prefs.maxPickupDistanceKm > 0) {
+    const pickupKm = input.pickupDistanceKm ?? null;
+    if (pickupKm === null) {
+      incompleteRequiredData = true;
+      reasons.push(`Pickup distance unavailable — cannot verify max ${prefs.maxPickupDistanceKm} km pickup limit.`);
+    } else if (pickupKm > prefs.maxPickupDistanceKm) {
+      hardRejected = true;
+      reasons.push(`Pickup is ${pickupKm} km away, beyond your max ${prefs.maxPickupDistanceKm} km.`);
+    }
+  }
+
+  const earningsPerHourInr = estimateEarningsPerHourInr(
+    farePaise,
+    input.pickupEtaMin ?? null,
+    durationMin
+  );
+  if (prefs.minEarningsPerHourInr !== null && prefs.minEarningsPerHourInr !== undefined && prefs.minEarningsPerHourInr > 0) {
+    if (earningsPerHourInr === null) {
+      incompleteRequiredData = true;
+      reasons.push(`Pickup or trip time not shown — cannot verify min ₹${prefs.minEarningsPerHourInr}/hour.`);
+    } else if (earningsPerHourInr < prefs.minEarningsPerHourInr) {
+      hardRejected = true;
+      reasons.push(`Estimated ₹${earningsPerHourInr}/hour is below your min ₹${prefs.minEarningsPerHourInr}/hour.`);
+    }
+  }
+
+  if (prefs.preferredRideCategories && prefs.preferredRideCategories.length > 0) {
+    const category = input.rideCategory ?? null;
+    if (category === null) {
+      incompleteRequiredData = true;
+      reasons.push('Ride category not shown — cannot verify your preferred categories.');
+    } else if (!prefs.preferredRideCategories.includes(category)) {
+      hardRejected = true;
+      reasons.push(`Category '${category}' is not in your preferred categories.`);
+    }
+  }
+
   // 6. Deterministic explainable component scoring (0..100 each)
   let fareScore = 0;
   if (!hardRejected && fareEval.isEligible) {
@@ -611,6 +685,7 @@ export function evaluateSmartRideOpportunity(
     distanceKm,
     durationMin,
     farePerKmInr,
+    estimatedEarningsPerHourInr: earningsPerHourInr,
     extractionConfidence,
     parsingStatus,
     routeMatchStatus: routeEval.status,

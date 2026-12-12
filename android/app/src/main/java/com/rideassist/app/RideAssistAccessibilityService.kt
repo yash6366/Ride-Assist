@@ -32,8 +32,8 @@ data class ScreenInspectionSnapshot(
  * - Operates across ordinary third-party Android applications without hardcoded package restrictions.
  * - Inspects accessible UI elements when permitted, detects ride-request screens and acceptance actions,
  *   and gracefully handles custom-rendered or protected screens without bypassing security controls.
- * - Executes ACTION_CLICK only when explicitly authorized by the user (or via manual/voice confirmation)
- *   and verifies the post-click screen state before reporting acceptance.
+ * - Never clicks, taps or performs gestures in other apps. "Accept" paths only bring the ride app to the front
+ *   so the driver taps Accept themselves; automatic acceptance exists only via AuthorizedPlatformBoundary.
  */
 class RideAssistAccessibilityService : AccessibilityService() {
 
@@ -55,10 +55,6 @@ class RideAssistAccessibilityService : AccessibilityService() {
             RegexOption.IGNORE_CASE
         )
 
-        private val RIDE_CONTEXT_REGEX = Regex(
-            """\b(?:pickup|pick\s*-?\s*up|drop|drop\s*-?\s*off|destination|fare|est\.?\s*fare|km|mins?|ride\s+request|trip\s+request|new\s+ride|new\s+trip|accept)\b""",
-            RegexOption.IGNORE_CASE
-        )
 
         private val CONFIRMATION_REGEX = Regex(
             """\b(?:ride\s+accepted|trip\s+accepted|heading\s+to\s+pickup|navigate\s+to\s+pickup|arriving\s+at\s+pickup|start\s+trip|arrived\s+at\s+pickup|call\s+rider|call\s+customer)\b""",
@@ -126,11 +122,20 @@ class RideAssistAccessibilityService : AccessibilityService() {
             }
 
             if (plan.strategy == AcceptanceStrategy.OFFICIAL_PARTNER_API) {
-                val apiRes = AuthorizedPlatformBoundary.adapterFor(request.platformSlug)
-                    .requestAuthorizedAcceptance(request.requestId)
-                val nextState = if (apiRes.accepted) RideRequestState.ACCEPTED_VERIFIED else RideRequestState.ACCEPTANCE_FAILED
-                RideDetectionEngine.transitionState(request.requestId, nextState, apiRes.message)
-                RideAssistSpeechAndHapticManager.speak(context, apiRes.message)
+                // Only reachable with a registered authorized adapter; success requires a confirmed read-back.
+                val outcome = AutoAcceptCoordinator.shared.attempt(
+                    offerKey = request.requestId,
+                    externalOfferId = request.requestId,
+                    platformSlug = request.platformSlug,
+                    decision = if (request.isEligible) SmartMatchDecision.MATCHED else SmartMatchDecision.NOT_MATCHED,
+                    autoAcceptEnabled = true,
+                    entitled = RideAssistConfigStore.hasValidEntitlement(context),
+                    emergencyStopped = false,
+                    offerDeadlineMs = null
+                )
+                val nextState = if (outcome.status == AutoAcceptStatus.ACCEPTED_VERIFIED) RideRequestState.ACCEPTED_VERIFIED else RideRequestState.ACCEPTANCE_FAILED
+                RideDetectionEngine.transitionState(request.requestId, nextState, outcome.message)
+                RideAssistSpeechAndHapticManager.speak(context, outcome.message)
                 RideAssistForegroundService.refreshRunningOverlay()
                 return plan
             }
@@ -179,11 +184,13 @@ class RideAssistAccessibilityService : AccessibilityService() {
     private var lastInspectedPackage: String? = null
     private var lastInspectionMs: Long = 0L
     private var pendingVerificationRunnable: Runnable? = null
+    private var trailingInspectionRunnable: Runnable? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
         isServiceConnected = true
+        RideAssistConfigStore.setAccessibilityConnected(this, true)
         serviceInfo = serviceInfo?.apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
@@ -212,17 +219,39 @@ class RideAssistAccessibilityService : AccessibilityService() {
         if (!RideAssistConfigStore.isAccessibilityConsentAccepted(this)) return
         if (!RideAssistConfigStore.hasValidEntitlement(this)) return
         if (RideDetectionEngine.isEmergencyStopped() || RideAssistConfigStore.isEmergencyStopped(this)) return
-        val enabledPackages = RideAssistConfigStore.getEnabledPackages(this)
-        if (enabledPackages.isNotEmpty() && !enabledPackages.contains(pkg)) return
+        // Same package gate as the notification listener: only driver-enabled ride apps (alias-aware).
+        // An empty selection means "no apps", never "every app" (prevents scanning chats, maps, banking apps).
+        if (!RideAssistFareParser.shouldInspectAccessibilityPackage(pkg, RideAssistConfigStore.getEnabledPackages(this))) return
 
         val now = System.currentTimeMillis()
-        if (pkg == lastInspectedPackage && (now - lastInspectionMs) < INSPECTION_DEBOUNCE_MS) {
+        val sinceLast = now - lastInspectionMs
+        if (pkg == lastInspectedPackage && sinceLast < INSPECTION_DEBOUNCE_MS) {
+            // Trailing-edge debounce: ride cards render over several content-changed events; make sure the
+            // final settled state is inspected instead of dropping it.
+            if (trailingInspectionRunnable == null) {
+                val runnable = Runnable {
+                    trailingInspectionRunnable = null
+                    if (isServiceConnected) inspectAndProcess(pkg, System.currentTimeMillis())
+                }
+                trailingInspectionRunnable = runnable
+                mainHandler.postDelayed(runnable, INSPECTION_DEBOUNCE_MS - sinceLast)
+            }
             return
         }
+        inspectAndProcess(pkg, now)
+    }
+
+    private fun inspectAndProcess(pkg: String, now: Long) {
+        if (!RideAssistConfigStore.isAssistantActive(this)) return
+        if (RideDetectionEngine.isEmergencyStopped() || RideAssistConfigStore.isEmergencyStopped(this)) return
         lastInspectedPackage = pkg
         lastInspectionMs = now
 
         val snapshot = inspectActiveWindow(pkg)
+        // The active window may have changed to a different app between the event and the inspection.
+        if (!RideAssistFareParser.shouldInspectAccessibilityPackage(snapshot.packageName, RideAssistConfigStore.getEnabledPackages(this))) return
+        // Coverage accounting: lets the driver/admin see when a ride app's screen can no longer be read.
+        RideAssistConfigStore.recordAccessibilityScreen(this, snapshot.screenType)
         if (snapshot.screenType == ScreenInspectionType.PROTECTED_OR_EMPTY) {
             return
         }
@@ -232,28 +261,18 @@ class RideAssistAccessibilityService : AccessibilityService() {
             return
         }
 
-        val combinedText = snapshot.extractedLines.joinToString("\n")
+        // Ride apps show earnings/wallet/incentive figures next to (or behind) a request card. Drop those lines so
+        // they are never read as the fare, and only treat the screen as a request when it really looks like one.
+        val rideLines = RideAssistFareParser.sanitizeScreenLines(snapshot.extractedLines)
+        if (!RideAssistFareParser.isLikelyRideRequestScreen(rideLines, snapshot.acceptButtonVisible)) return
+        val combinedText = rideLines.joinToString("\n")
         if (combinedText.isBlank()) return
-        if (!RIDE_CONTEXT_REGEX.containsMatchIn(combinedText) && !snapshot.acceptButtonVisible) {
-            return
-        }
 
-        val smartConfig = SmartFilterConfig(
-            minimumFareInr = RideAssistConfigStore.getMinimumFare(this),
-            maximumFareInr = RideAssistConfigStore.getMaximumFare(this),
-            fareComparisonMethod = RideAssistConfigStore.getComparisonMethod(this),
-            locationFilterEnabled = RideAssistConfigStore.isLocationFilterEnabled(this),
-            fromLocation = RideAssistConfigStore.getFromLocation(this),
-            toLocation = RideAssistConfigStore.getToLocation(this),
-            minimumFarePerKmInr = RideAssistConfigStore.getMinimumFarePerKm(this),
-            maxDistanceKm = RideAssistConfigStore.getMaxDistanceKm(this),
-            maxDurationMin = RideAssistConfigStore.getMaxDurationMin(this),
-            minimumOpportunityScore = RideAssistConfigStore.getMinimumOpportunityScore(this)
-        )
+        val smartConfig = RideAssistConfigStore.buildSmartFilterConfig(this)
 
         val result = RideDetectionEngine.processCandidate(
             packageName = pkg,
-            title = snapshot.extractedLines.firstOrNull(),
+            title = null,
             body = combinedText,
             source = DetectionSource.ACCESSIBILITY_WINDOW,
             sourceKey = "a11y:$pkg",
@@ -265,7 +284,7 @@ class RideAssistAccessibilityService : AccessibilityService() {
             screenType = snapshot.screenType
         )
 
-        if (!result.accepted || result.duplicate) return
+        if (!result.accepted || result.duplicate || result.alreadyAlerted) return
         val req = result.request ?: return
 
         if (req.isEligible) {
@@ -338,11 +357,7 @@ class RideAssistAccessibilityService : AccessibilityService() {
             "Opening ${request.platformName}. Please confirm the ride manually."
         )
         try {
-            val launchIntent = packageManager.getLaunchIntentForPackage(request.packageName)
-            if (launchIntent != null) {
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                startActivity(launchIntent)
-            }
+            RideOfferLauncher.openOffer(this, request.packageName)
         } catch (_: Exception) {
             // Ignore launch failures
         }
@@ -352,6 +367,8 @@ class RideAssistAccessibilityService : AccessibilityService() {
     private fun cancelPendingVerification() {
         pendingVerificationRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingVerificationRunnable = null
+        trailingInspectionRunnable?.let { mainHandler.removeCallbacks(it) }
+        trailingInspectionRunnable = null
     }
 
     private fun inspectActiveWindow(expectedPkg: String): ScreenInspectionSnapshot {
@@ -417,11 +434,7 @@ class RideAssistAccessibilityService : AccessibilityService() {
 
         traverse(root, 0)
 
-        val screenType = when {
-            lines.isEmpty() && (hasCustomCanvasOrWebView || nodeCount <= 4) -> ScreenInspectionType.CUSTOM_RENDERED
-            lines.isEmpty() -> ScreenInspectionType.PROTECTED_OR_EMPTY
-            else -> ScreenInspectionType.STANDARD_ACCESSIBLE
-        }
+        val screenType = AccessibilityScreenClassifier.classify(lines.size, nodeCount, hasCustomCanvasOrWebView)
 
         return ScreenInspectionSnapshot(
             packageName = actualPkg,
@@ -439,30 +452,6 @@ class RideAssistAccessibilityService : AccessibilityService() {
         if (node.isClickable) return true
         val parent = node.parent ?: return false
         return parent.isEnabled && parent.isClickable
-    }
-
-    private fun findClickableAcceptNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var visited = 0
-        fun dfs(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
-            if (node == null || depth > MAX_TREE_DEPTH || visited >= MAX_VISITED_NODES) return null
-            visited++
-            if (node.isVisibleToUser && node.isEnabled) {
-                val text = node.text?.toString()?.trim()
-                val desc = node.contentDescription?.toString()?.trim()
-                val label = text ?: desc
-                if (label != null && ACCEPT_BUTTON_REGEX.matches(label)) {
-                    if (node.isClickable) return node
-                    val parent = node.parent
-                    if (parent != null && parent.isEnabled && parent.isClickable) return parent
-                }
-            }
-            for (i in 0 until node.childCount) {
-                val match = dfs(node.getChild(i), depth + 1)
-                if (match != null) return match
-            }
-            return null
-        }
-        return dfs(root, 0)
     }
 
     private fun emitDetectedRequest(req: ActiveRideRequest) {
@@ -516,6 +505,14 @@ class RideAssistAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isServiceConnected = false
+        RideAssistConfigStore.setAccessibilityConnected(this, false)
+        // Screen reading has stopped; notification detection continues. Tell the driver if they are relying on it.
+        if (RideAssistConfigStore.isAssistantActive(this) &&
+            RideAssistConfigStore.isAccessibilityConsentAccepted(this) &&
+            !RideAssistConfigStore.isEmergencyStopped(this)
+        ) {
+            RideAssistAlertNotifier.postAccessibilityPausedNotice(this)
+        }
         cancelPendingVerification()
         if (activeInstance === this) {
             activeInstance = null

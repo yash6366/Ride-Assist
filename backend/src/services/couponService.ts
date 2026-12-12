@@ -1,4 +1,4 @@
-import { isUsingInMemoryDb, query, QueryExecutor, withTransaction } from '../config/database';
+import { commitThenThrow, isUsingInMemoryDb, query, QueryExecutor, withTransaction } from '../config/database';
 import {
   decryptCouponCode,
   encryptCouponCode,
@@ -166,6 +166,21 @@ export async function redeemCouponForUser(userId: string, rawCouponCode: string)
       const serverNow = new Date(clockRes.rows[0].server_now);
       const serverNowMs = serverNow.getTime();
 
+      // Per-account brute-force lockout: 6-digit codes are guessable, and IP-based limits alone are bypassable.
+      const lockRes = await client.query<{ coupon_failed_attempts: number; coupon_locked_until: Date | null }>(
+        `SELECT coupon_failed_attempts, coupon_locked_until FROM users WHERE id = $1 LIMIT 1${forUpdateClause}`,
+        [userId]
+      );
+      const lockedUntil = lockRes.rows[0]?.coupon_locked_until;
+      if (lockedUntil && new Date(lockedUntil).getTime() > serverNowMs) {
+        throw new AppError(
+          'Too many incorrect activation codes. Please try again later or contact support.',
+          429,
+          'COUPON_ATTEMPTS_LOCKED',
+          { retryAfterSeconds: Math.ceil((new Date(lockedUntil).getTime() - serverNowMs) / 1000) }
+        );
+      }
+
       const couponRes = await client.query<{
         id: string;
         payment_transaction_id: string;
@@ -187,7 +202,23 @@ export async function redeemCouponForUser(userId: string, rawCouponCode: string)
 
       const coupon = couponRes.rows[0];
       if (!coupon) {
-        throw new AppError('Invalid or expired coupon code.', 400, 'INVALID_COUPON');
+        const lockUntil = new Date(serverNowMs + env.COUPON_LOCKOUT_MINUTES * 60 * 1000);
+        await client.query(
+          `UPDATE users
+           SET coupon_failed_attempts = CASE
+                 WHEN coupon_locked_until IS NOT NULL AND coupon_locked_until <= $3 THEN 1
+                 ELSE coupon_failed_attempts + 1
+               END,
+               coupon_locked_until = CASE
+                 WHEN (CASE WHEN coupon_locked_until IS NOT NULL AND coupon_locked_until <= $3 THEN 1
+                            ELSE coupon_failed_attempts + 1 END) >= $1 THEN $2
+                 ELSE NULL
+               END
+           WHERE id = $4`,
+          [env.COUPON_MAX_FAILED_ATTEMPTS, lockUntil, serverNow, userId]
+        );
+        // commitThenThrow: the failed-attempt counter must persist (a plain throw rolls it back).
+        throw commitThenThrow(new AppError('Invalid or expired coupon code.', 400, 'INVALID_COUPON'));
       }
 
       if (coupon.coupon_status === 'REVOKED') {
@@ -281,6 +312,11 @@ export async function redeemCouponForUser(userId: string, rawCouponCode: string)
             couponId: coupon.id,
           }),
         ]
+      );
+
+      await client.query(
+        `UPDATE users SET coupon_failed_attempts = 0, coupon_locked_until = NULL WHERE id = $1`,
+        [userId]
       );
 
       return {

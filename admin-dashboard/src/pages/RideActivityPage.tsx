@@ -8,7 +8,7 @@ import {
   PaginationBar,
   StatusBadge,
 } from '../components/UiKit';
-import { adminApi, extractApiErrorMessage } from '../services/adminApi';
+import { adminApi, extractApiErrorMessage, SmartMatchSummary } from '../services/adminApi';
 import type { AdminRideActivityItem, PaginationMeta } from '../types/admin';
 import { formatDateTimeIst, formatInr } from '../utils/format';
 
@@ -35,6 +35,7 @@ export const RideActivityPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [smartDiag, setSmartDiag] = useState<{
+    smartMatch?: SmartMatchSummary;
     algorithmVersion: string;
     totalEvaluatedOpportunities: number;
     averageScore: number;
@@ -173,6 +174,48 @@ export const RideActivityPage: React.FC = () => {
               </p>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {smartDiag?.smartMatch ? (
+        <div className="mb-5 rounded-xl border border-slate-200/80 bg-white p-4 dark:border-navy-800 dark:bg-navy-900">
+          <h2 className="text-sm font-bold text-navy-900 dark:text-white">Smart Match</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Device decisions for {smartDiag.smartMatch.offersWithDecision} offers. Accuracy compares the decision with the
+            outcome the driver recorded.
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+            {Object.entries(smartDiag.smartMatch.decisionCounts).map(([k, v]) => (
+              <div key={k} className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-navy-950">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">{k.replace(/_/g, ' ')}</p>
+                <p className="text-base font-bold text-navy-900 dark:text-white">{v}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
+            <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-navy-950">
+              <p className="text-[10px] font-semibold uppercase text-slate-500">Matching accuracy</p>
+              <p className="text-base font-bold text-navy-900 dark:text-white">
+                {smartDiag.smartMatch.matchingAccuracy.agreementRate === null
+                  ? 'No driver outcomes yet'
+                  : `${Math.round(smartDiag.smartMatch.matchingAccuracy.agreementRate * 100)}% of ${smartDiag.smartMatch.matchingAccuracy.driverJudgedOffers}`}
+              </p>
+              <p className="text-slate-500">
+                Matched but declined: {smartDiag.smartMatch.matchingAccuracy.matchedButDriverDeclined} • Not matched but
+                accepted: {smartDiag.smartMatch.matchingAccuracy.notMatchedButDriverAccepted}
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-navy-950">
+              <p className="text-[10px] font-semibold uppercase text-slate-500">Verified auto-acceptances</p>
+              <p className="text-base font-bold text-navy-900 dark:text-white">
+                {smartDiag.smartMatch.autoAccept.verifiedAcceptances} of {smartDiag.smartMatch.autoAccept.authorizedAttempts} authorized attempts
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-navy-950">
+              <p className="text-[10px] font-semibold uppercase text-slate-500">Unsupported for auto-accept</p>
+              <p className="text-base font-bold text-amber-600">{smartDiag.smartMatch.autoAccept.unsupportedPlatformOffers} offers</p>
+            </div>
+          </div>
         </div>
       ) : null}
 

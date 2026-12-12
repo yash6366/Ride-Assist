@@ -78,6 +78,22 @@ export async function applyTransactionRlsContext(
   await client.query(`SELECT set_config('app.current_user_role', $1, true)`, [ctx?.role ?? 'anonymous']);
 }
 
+/**
+ * Wrap an error thrown inside withTransaction to COMMIT the work done so far before re-throwing the inner
+ * error. Needed for security bookkeeping that must persist even though the request fails (failed-PIN
+ * counters, revoking a token family on refresh-token replay). A plain throw would ROLLBACK those writes.
+ */
+export class CommitThenThrow extends Error {
+  constructor(public readonly inner: Error) {
+    super(inner.message);
+    this.name = 'CommitThenThrow';
+  }
+}
+
+export function commitThenThrow(inner: Error): CommitThenThrow {
+  return new CommitThenThrow(inner);
+}
+
 export async function withTransaction<T>(
   fn: (client: QueryExecutor) => Promise<T>,
   rlsCtx?: DbRlsContext
@@ -91,6 +107,10 @@ export async function withTransaction<T>(
     await client.query('COMMIT');
     return result;
   } catch (err) {
+    if (err instanceof CommitThenThrow) {
+      await client.query('COMMIT');
+      throw err.inner;
+    }
     await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
@@ -117,6 +137,7 @@ function adaptSchemaSqlForPgMem(sql: string): string {
   const idx = sql.indexOf(triggerMarker);
   const body = idx >= 0 ? sql.slice(0, idx) : sql;
   return body
+    .replace(/-- pg-mem:skip-begin[\s\S]*?-- pg-mem:skip-end/g, '')
     .replace(/CREATE EXTENSION IF NOT EXISTS "pgcrypto";/gi, '')
     .replace(/CREATE UNIQUE INDEX IF NOT EXISTS uq_users_active_email[\s\S]*?;/gi, '');
 }
@@ -141,6 +162,8 @@ export const EXPECTED_IN_MEMORY_MIGRATIONS = [
   '025_admin_test_coupons_inmemory_compat.sql',
   '025_admin_test_coupons.sql',
   '026_audit_hardening_indexes.sql',
+  '028_phase2_detection_and_abuse_hardening.sql',
+  '029_smart_match_and_authorized_acceptance.sql',
 ] as const;
 
 export const EXPECTED_POSTGRES_MIGRATIONS = [
@@ -171,6 +194,8 @@ export const EXPECTED_POSTGRES_MIGRATIONS = [
   '025_admin_test_coupons.sql',
   '026_audit_hardening_indexes.sql',
   '027_rls_audit_hardening.sql',
+  '028_phase2_detection_and_abuse_hardening.sql',
+  '029_smart_match_and_authorized_acceptance.sql',
 ] as const;
 
 export async function runMigrations(): Promise<string[]> {

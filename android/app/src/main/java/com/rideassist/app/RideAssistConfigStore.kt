@@ -47,6 +47,15 @@ object RideAssistConfigStore {
     private const val KEY_TO_LOCATION = "to_location"
     private const val KEY_MIN_FARE_PER_KM = "min_fare_per_km_inr"
     private const val KEY_MAX_DISTANCE_KM = "max_distance_km"
+    private const val KEY_MAX_PICKUP_DISTANCE_KM = "max_pickup_distance_km"
+    private const val KEY_MIN_TRIP_DISTANCE_KM = "min_trip_distance_km"
+    private const val KEY_MIN_EARNINGS_PER_HOUR = "min_earnings_per_hour_inr"
+    private const val KEY_A11Y_STANDARD = "a11y_standard_count"
+    private const val KEY_A11Y_CUSTOM = "a11y_custom_count"
+    private const val KEY_A11Y_PROTECTED = "a11y_protected_count"
+    private const val KEY_A11Y_CONNECTED = "a11y_connected"
+    private const val KEY_A11Y_LAST_CHANGE_TS = "a11y_last_change_ts"
+    private const val KEY_PREFERRED_RIDE_CATEGORIES = "preferred_ride_categories"
     private const val KEY_MAX_DURATION_MIN = "max_duration_min"
     private const val KEY_MIN_OPP_SCORE = "min_opportunity_score"
     private const val KEY_FILTER_CONFIGURED = "filter_configured"
@@ -118,6 +127,94 @@ object RideAssistConfigStore {
         val v = prefs(context).getFloat(KEY_MIN_FARE_PER_KM, 0f).toDouble()
         return if (v > 0.0) v else null
     }
+    fun getMaxPickupDistanceKm(context: Context): Double? {
+        val v = prefs(context).getFloat(KEY_MAX_PICKUP_DISTANCE_KM, 0f).toDouble()
+        return if (v > 0.0) v else null
+    }
+
+    fun setMaxPickupDistanceKm(context: Context, km: Double?) {
+        val safe = km?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtMost(50.0) ?: 0.0
+        prefs(context).edit().putFloat(KEY_MAX_PICKUP_DISTANCE_KM, safe.toFloat()).apply()
+    }
+
+    /** The one place both detection paths (notifications and screen) read the driver's filters from. */
+    fun buildSmartFilterConfig(context: Context): SmartFilterConfig = SmartFilterConfig(
+        minimumFareInr = getMinimumFare(context),
+        maximumFareInr = getMaximumFare(context),
+        fareComparisonMethod = getComparisonMethod(context),
+        locationFilterEnabled = isLocationFilterEnabled(context),
+        fromLocation = getFromLocation(context),
+        toLocation = getToLocation(context),
+        minimumFarePerKmInr = getMinimumFarePerKm(context),
+        maxDistanceKm = getMaxDistanceKm(context),
+        maxDurationMin = getMaxDurationMin(context),
+        maxPickupDistanceKm = getMaxPickupDistanceKm(context),
+        minTripDistanceKm = getMinTripDistanceKm(context),
+        preferredRideCategories = getPreferredRideCategories(context),
+        minEarningsPerHourInr = getMinEarningsPerHour(context),
+        minimumOpportunityScore = getMinimumOpportunityScore(context)
+    )
+
+    fun recordAccessibilityScreen(context: Context, type: ScreenInspectionType) {
+        val p = prefs(context)
+        val key = when (type) {
+            ScreenInspectionType.STANDARD_ACCESSIBLE -> KEY_A11Y_STANDARD
+            ScreenInspectionType.CUSTOM_RENDERED -> KEY_A11Y_CUSTOM
+            ScreenInspectionType.PROTECTED_OR_EMPTY -> KEY_A11Y_PROTECTED
+            else -> return
+        }
+        p.edit().putInt(key, p.getInt(key, 0) + 1).apply()
+    }
+
+    fun getAccessibilityCoverage(context: Context): AccessibilityCoverageTally {
+        val p = prefs(context)
+        return AccessibilityCoverageTally(
+            standard = p.getInt(KEY_A11Y_STANDARD, 0),
+            custom = p.getInt(KEY_A11Y_CUSTOM, 0),
+            protectedOrEmpty = p.getInt(KEY_A11Y_PROTECTED, 0)
+        )
+    }
+
+    fun setAccessibilityConnected(context: Context, connected: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        prefs(context).edit()
+            .putBoolean(KEY_A11Y_CONNECTED, connected)
+            .putLong(KEY_A11Y_LAST_CHANGE_TS, nowMs)
+            .apply()
+    }
+
+    fun isAccessibilityConnected(context: Context): Boolean = prefs(context).getBoolean(KEY_A11Y_CONNECTED, false)
+
+    fun getAccessibilityLastChangeMs(context: Context): Long = prefs(context).getLong(KEY_A11Y_LAST_CHANGE_TS, 0L)
+
+    fun getMinEarningsPerHour(context: Context): Double? {
+        val v = prefs(context).getFloat(KEY_MIN_EARNINGS_PER_HOUR, 0f).toDouble()
+        return if (v > 0.0) v else null
+    }
+
+    fun setMinEarningsPerHour(context: Context, inr: Double?) {
+        val safe = inr?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtMost(10_000.0) ?: 0.0
+        prefs(context).edit().putFloat(KEY_MIN_EARNINGS_PER_HOUR, safe.toFloat()).apply()
+    }
+
+    fun getMinTripDistanceKm(context: Context): Double? {
+        val v = prefs(context).getFloat(KEY_MIN_TRIP_DISTANCE_KM, 0f).toDouble()
+        return if (v > 0.0) v else null
+    }
+
+    fun setMinTripDistanceKm(context: Context, km: Double?) {
+        val safe = km?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtMost(500.0) ?: 0.0
+        prefs(context).edit().putFloat(KEY_MIN_TRIP_DISTANCE_KM, safe.toFloat()).apply()
+    }
+
+    fun getPreferredRideCategories(context: Context): Set<String> =
+        (prefs(context).getString(KEY_PREFERRED_RIDE_CATEGORIES, "") ?: "")
+            .split(',').map { it.trim().lowercase() }.filter { it in RideAssistFareParser.RIDE_CATEGORIES }.toSet()
+
+    fun setPreferredRideCategories(context: Context, categories: Collection<String>) {
+        val clean = categories.map { it.trim().lowercase() }.filter { it in RideAssistFareParser.RIDE_CATEGORIES }.distinct()
+        prefs(context).edit().putString(KEY_PREFERRED_RIDE_CATEGORIES, clean.joinToString(",")).apply()
+    }
+
     fun getMaxDistanceKm(context: Context): Double? {
         val v = prefs(context).getFloat(KEY_MAX_DISTANCE_KM, 0f).toDouble()
         return if (v > 0.0) v else null
@@ -542,6 +639,7 @@ object RideAssistConfigStore {
     }
 
     fun clearEntitlementLease(context: Context) {
+        EntitlementVerdictCache.invalidate()
         RideNotificationListenerService.cancelAllPendingAlerts()
         prefs(context).edit()
             .remove(KEY_ENT_VERSION)
@@ -640,6 +738,37 @@ object RideAssistConfigStore {
         return elapsed in 0L until FIRST_24_HOURS_MS
     }
 
+    /**
+     * hasValidEntitlement runs on every accessibility event and notification; ECDSA verification each time is
+     * wasted CPU/battery. A positive verdict is reused for at most [EntitlementVerdictCache.MAX_REUSE_MS] and
+     * never past the lease's own offline-grace/remaining deadline. Any change to the stored lease, user or
+     * boot count changes the cache key, so a new or cleared lease is re-verified immediately.
+     */
+    internal object EntitlementVerdictCache {
+        const val MAX_REUSE_MS = 30_000L
+        @Volatile private var cachedKey: String? = null
+        @Volatile private var validUntilElapsedMs: Long = 0L
+
+        fun lookup(key: String, nowElapsedMs: Long): Boolean =
+            key == cachedKey && nowElapsedMs < validUntilElapsedMs
+
+        fun store(key: String, nowElapsedMs: Long, leaseDeadlineElapsedMs: Long) {
+            val until = minOf(nowElapsedMs + MAX_REUSE_MS, leaseDeadlineElapsedMs)
+            if (until <= nowElapsedMs) return
+            validUntilElapsedMs = until
+            cachedKey = key
+        }
+
+        fun invalidate() {
+            cachedKey = null
+            validUntilElapsedMs = 0L
+        }
+    }
+
+    /** Elapsed-realtime instant after which a lease stops being valid (offline grace or remaining time). */
+    internal fun leaseDeadlineElapsedMs(issuedElapsedMs: Long, remainingSeconds: Long, graceSeconds: Long): Long =
+        issuedElapsedMs + minOf(remainingSeconds, graceSeconds) * 1000L
+
     fun hasValidEntitlement(
         context: Context,
         pinnedPublicKeySpkiBase64: String = BuildConfig.ENTITLEMENT_PUBLIC_KEY
@@ -648,6 +777,10 @@ object RideAssistConfigStore {
         val expectedUserId = p.getString(KEY_ACTIVE_USER_ID, null)
         val serverSig = p.getString(KEY_ENT_SERVER_SIG, null)
         val localTag = p.getString(KEY_ENT_LOCAL_TAG, null)
+        val bootCountNow = currentBootCount(context)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val cacheKey = "$expectedUserId|$serverSig|$localTag|$bootCountNow|$pinnedPublicKeySpkiBase64"
+        if (serverSig != null && EntitlementVerdictCache.lookup(cacheKey, nowElapsed)) return true
 
         // If a valid signed lease is present and public key is pinned, verify cryptographically
         if (expectedUserId != null && serverSig != null && localTag != null && pinnedPublicKeySpkiBase64.isNotBlank()) {
@@ -673,8 +806,8 @@ object RideAssistConfigStore {
             if (evaluateEntitlementSnapshot(
                     snapshot = snap,
                     expectedUserId = expectedUserId,
-                    nowElapsedMs = SystemClock.elapsedRealtime(),
-                    currentBootCount = currentBootCount(context),
+                    nowElapsedMs = nowElapsed,
+                    currentBootCount = bootCountNow,
                     serverSignatureVerifier = { canonical, sig ->
                         RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical, sig, pinnedPublicKeySpkiBase64)
                     },
@@ -683,6 +816,11 @@ object RideAssistConfigStore {
                     }
                 )
             ) {
+                EntitlementVerdictCache.store(
+                    cacheKey,
+                    nowElapsed,
+                    leaseDeadlineElapsedMs(snap.issuedElapsedMs, snap.remainingSeconds, snap.maxOfflineGraceSeconds)
+                )
                 return true
             }
         }

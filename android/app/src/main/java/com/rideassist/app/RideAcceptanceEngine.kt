@@ -32,9 +32,8 @@ data class AcceptanceVerificationResult(
  *
  * Priorities:
  * 1. Official platform APIs / ONDC integrations (AuthorizedPlatformBoundary).
- * 2. Supported Android AccessibilityService actions (ACTION_CLICK) ONLY when explicitly
- *    authorized by the user, not emergency-stopped, eligible under fare/distance/pickup rules,
- *    and on a standard accessible screen.
+ * 2. ACCESSIBILITY_ACTION = bring the ride app to the front for the driver to tap Accept themselves
+ *    (no click is ever dispatched), when not emergency-stopped and eligible.
  * 3. Manual confirmation fallback when automatic acceptance is unavailable or unauthorized.
  * 4. Strict post-action verification: never claims a ride was accepted without verifying the UI/API result.
  */
@@ -111,7 +110,9 @@ object RideAcceptanceEngine {
         return AcceptancePlan(
             strategy = AcceptanceStrategy.ACCESSIBILITY_ACTION,
             shouldProceed = true,
-            reason = "Dispatching accessibility click on '${request.acceptActionLabel ?: "Accept"}' and verifying outcome."
+            // NOTE: no synthetic click is ever dispatched. This strategy brings the ride app to the front
+            // so the driver can tap '${request.acceptActionLabel ?: "Accept"}' themselves.
+            reason = "Bringing ${request.platformName} to the front. Tap '${request.acceptActionLabel ?: "Accept"}' yourself to take the ride."
         )
     }
 

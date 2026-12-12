@@ -77,7 +77,13 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     fun getDeviceId(promise: Promise) {
         val androidId = Settings.Secure.getString(reactContext.contentResolver, Settings.Secure.ANDROID_ID)
             ?.takeIf { it.isNotBlank() }
-            ?: "android-fallback-device"
+            ?: run {
+                // Never a shared constant: that merged every such device into one guest account.
+                val p = reactContext.getSharedPreferences("rideassist_device", android.content.Context.MODE_PRIVATE)
+                p.getString("install_id", null) ?: java.util.UUID.randomUUID().toString().also {
+                    p.edit().putString("install_id", it).apply()
+                }
+            }
         promise.resolve(androidId)
     }
 
@@ -124,10 +130,29 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             putBoolean("notificationListenerConnected", listenerConnected)
             putBoolean("accessibilityServiceGranted", RideAssistAccessibilityService.isEnabledInSettings(reactContext))
             putBoolean("accessibilityServiceConnected", RideAssistAccessibilityService.isServiceConnected)
+            putMap("accessibilityCoverage", Arguments.createMap().apply {
+                val tally = RideAssistConfigStore.getAccessibilityCoverage(reactContext)
+                putInt("standard", tally.standard)
+                putInt("custom", tally.custom)
+                putInt("protectedOrEmpty", tally.protectedOrEmpty)
+                putInt("total", tally.total)
+                tally.readableRatio?.let { putDouble("readableRatio", it) }
+                putBoolean("coverageDegraded", tally.coverageDegraded())
+            })
             putBoolean("audioPermissionGranted", RideAssistVoiceConfirmationManager.hasAudioPermission(reactContext))
             putBoolean("talkBackEnabled", RideAssistSpeechAndHapticManager.isTalkBackActive(reactContext))
             putBoolean("emergencyStopped", RideDetectionEngine.isEmergencyStopped() || RideAssistConfigStore.isEmergencyStopped(reactContext))
             putBoolean("autoAcceptAuthorized", RideAssistConfigStore.isAutoAcceptAuthorized(reactContext))
+            // Platforms with a registered, evidence-backed acceptance integration (empty today).
+            putArray("autoAcceptAuthorizedPlatforms", Arguments.createArray().apply {
+                AuthorizedPlatformBoundary.getCapabilityRegistry()
+                    .filter { AuthorizedPlatformBoundary.autoAcceptSupport(it.platformSlug) == "AUTHORIZED" }
+                    .forEach { pushString(it.platformSlug) }
+            })
+            SmartMatchState.lastDecision?.let { putString("lastMatchDecision", it.name) }
+            SmartMatchState.lastReason?.let { putString("lastMatchReason", it) }
+            SmartMatchState.lastAutoAcceptStatus?.let { putString("lastAutoAcceptStatus", it.name) }
+            SmartMatchState.lastFareInr?.let { putDouble("lastDetectedFareInr", it) }
             putBoolean("voiceAnnouncementsEnabled", RideAssistConfigStore.isVoiceAnnouncementsEnabled(reactContext))
             putBoolean("voiceConfirmationEnabled", RideAssistConfigStore.isVoiceConfirmationEnabled(reactContext))
             putBoolean("accessibilityConsentAccepted", RideAssistConfigStore.isAccessibilityConsentAccepted(reactContext))
@@ -513,6 +538,28 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         val maxDistanceKm = if (config.hasKey("maxDistanceKm") && !config.isNull("maxDistanceKm")) {
             config.getDouble("maxDistanceKm").takeIf { it > 0.0 }
         } else null
+        val maxPickupDistanceKm = if (config.hasKey("maxPickupDistanceKm") && !config.isNull("maxPickupDistanceKm")) {
+            config.getDouble("maxPickupDistanceKm").takeIf { it > 0.0 }
+        } else null
+        RideAssistConfigStore.setMaxPickupDistanceKm(reactContext, maxPickupDistanceKm)
+        if (config.hasKey("minTripDistanceKm")) {
+            RideAssistConfigStore.setMinTripDistanceKm(
+                reactContext,
+                if (config.isNull("minTripDistanceKm")) null else config.getDouble("minTripDistanceKm")
+            )
+        }
+        if (config.hasKey("minEarningsPerHourInr")) {
+            RideAssistConfigStore.setMinEarningsPerHour(
+                reactContext,
+                if (config.isNull("minEarningsPerHourInr")) null else config.getDouble("minEarningsPerHourInr")
+            )
+        }
+        if (config.hasKey("preferredRideCategories")) {
+            val arr = if (config.isNull("preferredRideCategories")) null else config.getArray("preferredRideCategories")
+            val cats = mutableListOf<String>()
+            if (arr != null) for (i in 0 until arr.size()) arr.getString(i)?.let { cats.add(it) }
+            RideAssistConfigStore.setPreferredRideCategories(reactContext, cats)
+        }
         val maxDurationMin = if (config.hasKey("maxDurationMin") && !config.isNull("maxDurationMin")) {
             config.getInt("maxDurationMin").takeIf { it > 0 }
         } else null
@@ -742,14 +789,8 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun openRideApp(packageName: String, promise: Promise) {
-        val launchIntent = reactContext.packageManager.getLaunchIntentForPackage(packageName)
-        if (launchIntent != null) {
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            reactContext.startActivity(launchIntent)
-            promise.resolve(true)
-        } else {
-            promise.resolve(false)
-        }
+        // Opens the current offer when the ride app's notification is still live, else the app itself.
+        promise.resolve(RideOfferLauncher.openOffer(reactContext, packageName))
     }
 
     @ReactMethod

@@ -52,6 +52,21 @@ export function hashPhoneNumber(phoneNumber: string): string {
   return hmacSha256(`phone:${phoneNumber}`, env.OTP_HMAC_SECRET);
 }
 
+/** Rate-limit / quota key for a client IP: IPv4 as-is, IPv6 collapsed to its /64 (one subscriber's prefix). */
+export function networkKeyForIp(rawIp: string | undefined): string {
+  const ip = (rawIp ?? '127.0.0.1').trim();
+  if (ip.startsWith('::ffff:')) return ip.slice(7);
+  if (ip.includes(':')) {
+    const parts = ip.split(':').filter(Boolean);
+    return `${parts.slice(0, 4).join(':')}::/64`;
+  }
+  return ip;
+}
+
+export function hashNetworkKey(rawIp: string | undefined): string {
+  return hmacSha256(`net:${networkKeyForIp(rawIp)}`, env.OTP_HMAC_SECRET);
+}
+
 export function hashDeviceId(deviceId: string): string {
   return hmacSha256(`device:${deviceId.trim().toLowerCase()}`, env.OTP_HMAC_SECRET);
 }

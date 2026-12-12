@@ -49,14 +49,36 @@ data class ParsedRideOpportunity(
     val notificationFormatVerified: Boolean = false
 )
 
+/**
+ * Trip metrics with pickup leg and trip leg kept apart. Ride offers usually show both
+ * ("3 min (1.1 km) away · Trip 25 min (12.3 km)"); mixing them up inflates fare/km and defeats distance rules.
+ */
+data class TripMetrics(
+    val tripDistanceKm: Double?,
+    val pickupDistanceKm: Double?,
+    val tripDurationMin: Int?,
+    val pickupEtaMin: Int?
+)
+
+/** Platform wording used to classify distance/duration mentions. Labels are lowercase regex fragments. */
+data class PlatformVocabulary(
+    val tripLabels: List<String>,
+    val pickupLabels: List<String>
+)
+
 interface PlatformNotificationParser {
     val slug: String
     val displayName: String
+    /** True only once the format has been checked against captured real notifications. Never set from guesses. */
     val notificationFormatVerified: Boolean
         get() = false
+    val vocabulary: PlatformVocabulary
+        get() = RideAssistFareParser.GENERIC_VOCABULARY
 
     fun extractFareInr(title: String?, body: String?): Double?
     fun extractRoute(title: String?, body: String?): ExtractedRoute
+    fun extractMetrics(title: String?, body: String?): TripMetrics =
+        RideAssistFareParser.extractTripMetrics(title, body, vocabulary)
 }
 
 open class BaseIndianRideParser(
@@ -70,10 +92,38 @@ open class BaseIndianRideParser(
         RideAssistFareParser.extractRouteLocations(title, body)
 }
 
-class UberNotificationParser : BaseIndianRideParser("uber", "Uber Driver")
-class RapidoNotificationParser : BaseIndianRideParser("rapido", "Rapido Captain")
+/**
+ * Uber Driver. Expected shapes (synthetic, NOT captured from a device — see docs/final-verification/MANUAL_TEST_PLAN.md):
+ * "₹245.50 · 3 min (1.1 km) away · Trip: 25 min (12.3 km)", upfront fare ranges "₹245–₹290".
+ */
+class UberNotificationParser : BaseIndianRideParser("uber", "Uber Driver") {
+    override val vocabulary = PlatformVocabulary(
+        tripLabels = listOf("trip", "ride", "journey", "total", "to destination", "drop"),
+        pickupLabels = listOf("pickup", "pick-up", "pick up", "to rider", "to you")
+    )
+}
+
+/**
+ * Rapido Captain. Expected shapes (synthetic): "New Order ₹62 · Pickup 0.8 km away · Drop 5.4 km",
+ * "Pickup distance: 1.2 km | Drop distance: 6 km". On Rapido "drop distance" is the trip length.
+ */
+class RapidoNotificationParser : BaseIndianRideParser("rapido", "Rapido Captain") {
+    override val vocabulary = PlatformVocabulary(
+        tripLabels = listOf("drop distance", "drop", "trip", "ride", "order distance", "total"),
+        pickupLabels = listOf("pickup distance", "pickup", "pick up", "pick-up", "from you")
+    )
+}
 class NammaYatriNotificationParser : BaseIndianRideParser("namma_yatri", "Namma Yatri Driver")
-class OlaNotificationParser : BaseIndianRideParser("ola", "Ola Driver")
+/**
+ * Ola Driver. Expected shapes (synthetic): "Booking request · Pickup: MG Road (1.2 km away) · Drop: Whitefield ·
+ * Est. fare ₹410 · Trip distance 14.2 km · 38 mins".
+ */
+class OlaNotificationParser : BaseIndianRideParser("ola", "Ola Driver") {
+    override val vocabulary = PlatformVocabulary(
+        tripLabels = listOf("trip distance", "ride distance", "total distance", "trip", "ride", "drop", "journey"),
+        pickupLabels = listOf("pickup distance", "pickup", "pick up", "pick-up", "customer is", "from you")
+    )
+}
 class InDriveNotificationParser : BaseIndianRideParser("indrive", "inDrive Driver")
 class PorterNotificationParser : BaseIndianRideParser("porter", "Porter Partner")
 class GenericRideNotificationParser : BaseIndianRideParser("unknown", "Ride App")
@@ -81,7 +131,7 @@ class GenericRideNotificationParser : BaseIndianRideParser("unknown", "Ride App"
 object RideAssistFareParser {
     // Unified with backend NON_RIDE_NOTIFICATION_PATTERNS
     private val NON_RIDE_REGEX = Regex(
-        """\b(bonus|incentive|quest|streak|referral|refer\s+and\s+earn|cashback|promo|offer\s+unlocked|today'?s\s+earnings|daily\s+earnings|weekly\s+earnings|weekly\s+summary|payout|credited\s+to\s+bank|wallet\s+balance|settled|trip\s+completed|ride\s+completed|payment\s+received|rating\s+updated|document\s+expir|kyc|account\s+verified)\b""",
+        """\b(bonus|incentive|quest|streak|referral|refer\s+and\s+earn|cashback|promo|offer\s+unlocked|today'?s\s+earnings|daily\s+earnings|weekly\s+earnings|weekly\s+summary|payout|credited\s+to\s+bank|wallet\s+balance|settled|trip\s+completed|ride\s+completed|payment\s+received|rating\s+updated|document\s+expir|kyc|account\s+verified|cancell?ed|cancellation|(?:rider|customer|passenger)\s+(?:is\s+)?waiting|rate\s+(?:your\s+)?(?:rider|customer|passenger|trip|ride)|you(?:'re|\s+are)\s+(?:now\s+)?(?:online|offline)|go\s+online|(?:request|ride|trip|order|booking)\s+(?:expired|missed|timed\s+out)|tip\s+received|received\s+a\s+tip)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -97,7 +147,7 @@ object RideAssistFareParser {
     )
 
     private val RUPEES_SUFFIX_REGEX = Regex(
-        """([+-])?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:rupees|rs\.|rs\b|inr\b)""",
+        """([+-])?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:rupees|rs\.|rs\b|inr\b|₹)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -110,6 +160,46 @@ object RideAssistFareParser {
         """\b(?:drop|drop\s*-?\s*off|destination|to)\s*[:\-]\s*([^\n•|;]+?)(?=\s*(?:•|\||$|₹|\b(?:rs\.?|inr|fare|est\.?|total|km|min)\b))""",
         RegexOption.IGNORE_CASE
     )
+
+    private val FARE_PLUS_EXTRA_REGEX = Regex(
+        """(?:₹|(?<![a-zA-Z])(?:rs\.?|inr))\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*\+\s*(?:₹|(?<![a-zA-Z])(?:rs\.?|inr))\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!\s*(?:%|km|m|min|mins)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val FARE_RANGE_REGEX = Regex(
+        """(?:₹|(?<![a-zA-Z])(?:rs\.?|inr))\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:-|–|—|to)\s*(?:₹|(?<![a-zA-Z])(?:rs\.?|inr))?\s*(?:\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!\s*(?:km|m|min|mins)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Earnings / wallet / incentive lines shown on ride-app screens next to a request card
+    private val SCREEN_NOISE_LINE_REGEX = Regex(
+        """\b(?:today|this\s+week|earnings?|earned|wallet|balance|cash\s+collected|incentive|bonus|target|goal|quest|streak|payout|rating)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val LOCATION_ONLY_NOISE_REGEX = Regex(
+        """^(?:away|approx\.?|distance|eta|mins?|km|kms|from\s+you|\(|\)|\s)+$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    val GENERIC_VOCABULARY = PlatformVocabulary(
+        tripLabels = listOf("trip", "ride", "journey", "total", "drop", "destination"),
+        pickupLabels = listOf("pickup", "pick-up", "pick up", "from you", "to rider")
+    )
+
+    private val DISTANCE_MENTION_REGEX = Regex(
+        """(?<![\d.])(\d{1,4}(?:\.\d{1,2})?)\s*((?:kms?|kilomet(?:er|re)s?|m|mtrs?|met(?:er|re)s?)\b|किमी|कि\.\s?मी\.?|किलोमीटर|मीटर)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val DURATION_MENTION_REGEX = Regex(
+        """(?<![\d.])(?:(\d{1,2})\s*(?:h|hr|hrs|hours?|घंटे|घंटा|तास)\s*)?(\d{1,3})\s*(?:(?:mins?|minutes?)\b|मिनट|मिनिटे|मिनिट)|(?<![\d.])(\d{1,2})\s*(?:(?:h|hr|hrs|hours?)\b|घंटे|घंटा|तास)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val AWAY_AFTER_REGEX = Regex("""^\s*(?:\(\s*\d+(?:\.\d+)?\s*(?:kms?|m)\s*\)\s*)?\)?\s*(?:away|to\s+pick\s*-?\s*up|from\s+you)\b""", RegexOption.IGNORE_CASE)
+
+    private val SEGMENT_BREAK_REGEX = Regex("""[•|\n;·]""")
 
     private val ARROW_SPLIT_REGEX = Regex("""\s*(?:→|->|\bto\b)\s*""", RegexOption.IGNORE_CASE)
 
@@ -179,6 +269,15 @@ object RideAssistFareParser {
         }
     }
 
+    /**
+     * Accessibility package gate: only explicitly enabled ride apps are inspected. An empty selection means
+     * "no apps" (never "every app"), so chats, maps or banking screens are never scanned for fares.
+     */
+    fun shouldInspectAccessibilityPackage(packageName: String, enabledPackages: Set<String>): Boolean {
+        if (enabledPackages.isEmpty()) return false
+        return matchesEnabledPackages(packageName, enabledPackages)
+    }
+
     fun parserForPackage(packageName: String): PlatformNotificationParser {
         val slug = identifyPlatform(packageName)?.first ?: return GENERIC_PARSER
         return PARSERS[slug] ?: GENERIC_PARSER
@@ -201,10 +300,18 @@ object RideAssistFareParser {
 
     fun extractFareInr(title: String?, body: String?): Double? {
         val rawText = "${title.orEmpty()} ${body.orEmpty()}".replace(Regex("\\s+"), " ").trim()
-        if (rawText.isEmpty() || NON_RIDE_REGEX.containsMatchIn(rawText)) return null
+        if (rawText.isEmpty() || NON_RIDE_REGEX.containsMatchIn(rawText) || isPostAcceptanceState(rawText)) return null
 
         // Strip Indian phone numbers so contact digits are never misparsed as INR fares
-        val text = PHONE_NUMBER_STRIP_REGEX.replace(rawText, " ").replace(Regex("\\s+"), " ").trim()
+        val noPhones = PHONE_NUMBER_STRIP_REGEX.replace(rawText, " ").replace(Regex("\\s+"), " ").trim()
+        // Upfront fare ranges ("₹245–₹290", "Rs 245 to 290"): keep the lower bound so a fare is never overstated
+        val ranged = FARE_RANGE_REGEX.replace(noPhones) { m -> "₹${m.groupValues[1]}" }
+        // Base fare plus a customer-added extra ("₹120 + ₹20"): the driver earns the sum
+        val text = FARE_PLUS_EXTRA_REGEX.replace(ranged) { m ->
+            val a = m.groupValues[1].replace(",", "").toDoubleOrNull()
+            val b = m.groupValues[2].replace(",", "").toDoubleOrNull()
+            if (a == null || b == null) m.value else "₹${"%.2f".format(Locale.US, a + b)}"
+        }
 
         val labeledWithCurrency = mutableListOf<Double>()
         val labeledBare = mutableListOf<Double>()
@@ -255,8 +362,9 @@ object RideAssistFareParser {
             s = LOCATION_NOISE_PREFIX_REGEX.replace(s, "").trim()
             s = s.trim('•', '|', '-', ':', ',', '.', ' ')
         } while (s != prev && s.isNotEmpty())
-        s = s.replace(Regex("\\s+"), " ").trim('•', '|', '-', ':', ',', '.', ' ')
-        if (s.length < 2) return null
+        s = s.replace(Regex("""\(\s*(?:away)?\s*\)|\baway\b"""), " ")
+        s = s.replace(Regex("\\s+"), " ").trim('•', '|', '-', ':', ',', '.', ' ', '(', ')')
+        if (s.length < 2 || LOCATION_ONLY_NOISE_REGEX.matches(s)) return null
         // Must contain at least two letters to avoid pure numeric/punctuation fragments
         val letterCount = s.count { it.isLetter() }
         if (letterCount < 2) return null
@@ -306,6 +414,159 @@ object RideAssistFareParser {
         }
 
         return ExtractedRoute(null, null)
+    }
+
+    /** Removes earnings/wallet/incentive lines from accessibility screen text so they are never read as a fare. */
+    /**
+     * Canonical ride categories. Matching is on platform wording (synthetic until real captures exist), most
+     * specific first so "Prime SUV" is an SUV and "Bike Taxi" a bike.
+     */
+    private val RIDE_CATEGORY_RULES: List<Pair<String, Regex>> = listOf(
+        "parcel" to Regex("""\b(?:parcel|delivery|courier|send\s+package)\b""", RegexOption.IGNORE_CASE),
+        "rental" to Regex("""\b(?:rentals?|hourly)\b""", RegexOption.IGNORE_CASE),
+        "intercity" to Regex("""\b(?:intercity|outstation)\b""", RegexOption.IGNORE_CASE),
+        "suv" to Regex("""\b(?:prime\s+suv|suv|uber\s*xl|xl|innova|ertiga)\b""", RegexOption.IGNORE_CASE),
+        "auto" to Regex("""\b(?:auto(?:\s*rickshaw)?|uber\s*auto|e-?rickshaw)\b(?![-\s]*accept)""", RegexOption.IGNORE_CASE),
+        "bike" to Regex("""\b(?:bike(?:\s*taxi)?|moto|two[-\s]?wheeler|uber\s*moto)\b""", RegexOption.IGNORE_CASE),
+        "sedan" to Regex("""\b(?:prime(?:\s+sedan)?|sedan|premier|cab\s+premium|dzire)\b""", RegexOption.IGNORE_CASE),
+        "mini" to Regex("""\b(?:mini|uber\s*go|uberx|hatchback|cab\s+economy|economy|non\s*ac\s*taxi)\b""", RegexOption.IGNORE_CASE),
+    )
+
+    val RIDE_CATEGORIES: List<String> = RIDE_CATEGORY_RULES.map { it.first }
+
+    /** Returns a canonical category or null when the text names none (never guessed). */
+    fun extractRideCategory(title: String?, body: String?): String? {
+        val text = "${title.orEmpty()} ${body.orEmpty()}"
+        if (text.isBlank()) return null
+        return RIDE_CATEGORY_RULES.firstOrNull { it.second.containsMatchIn(text) }?.first
+    }
+
+    private val OFFER_EXPIRY_REGEX = Regex(
+        """\b(?:accept\s+(?:with)?in|expires?\s+in|respond\s+(?:with)?in|valid\s+for|ends?\s+in)\s*(\d{1,3})\s*(?:s|sec|secs|seconds?)\b|(?<![\d.])(\d{1,3})\s*(?:s|sec|secs|seconds?)\s+(?:left|remaining|to\s+accept)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Seconds the offer remains open, only when the text states it explicitly ("Accept in 12 sec"). */
+    fun extractOfferExpirySeconds(title: String?, body: String?): Int? {
+        val m = OFFER_EXPIRY_REGEX.find("${title.orEmpty()} ${body.orEmpty()}") ?: return null
+        val v = (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull() ?: return null
+        return v.takeIf { it in 1..600 }
+    }
+
+    fun sanitizeScreenLines(lines: List<String>): List<String> =
+        lines.filter { line -> !SCREEN_NOISE_LINE_REGEX.containsMatchIn(line) && !NON_RIDE_REGEX.containsMatchIn(line) }
+
+    /**
+     * Wording shown AFTER a ride was accepted (heading to pickup, OTP, trip in progress). Such notifications and
+     * screens often still show the fare and must not be mistaken for a new offer. Carried over from the legacy
+     * FastCatcher app's rules (docs/legacy/FASTCATCHER_RECOVERY.md); not yet confirmed against real captures.
+     */
+    private val POST_ACCEPTANCE_REGEX = Regex(
+        """\b(?:arrived(?:\s+at\s+pick\s*-?\s*up)?|you(?:'ve|\s+have)\s+arrived|go\s+to\s+pick\s*-?\s*up|head(?:ing)?\s+to\s+pick\s*-?\s*up|picking\s+up\s+(?:your\s+)?(?:rider|customer|passenger)|start\s+(?:the\s+)?(?:trip|ride)|(?:trip|ride)\s+(?:started|in\s+progress)|otp|navigating|en\s+route|drop\s*-?\s*off\s+(?:the\s+)?(?:rider|customer|passenger)|end\s+(?:the\s+)?(?:trip|ride)|call\s+(?:the\s+)?(?:rider|customer|passenger)|message\s+(?:the\s+)?(?:rider|customer|passenger))\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ACCEPT_WORD_REGEX = Regex("""\baccept""", RegexOption.IGNORE_CASE)
+
+    /** True for trip-in-progress text that carries no new-offer wording. */
+    fun isPostAcceptanceState(text: String): Boolean =
+        POST_ACCEPTANCE_REGEX.containsMatchIn(text) &&
+            !RIDE_REQUEST_PHRASE_REGEX.containsMatchIn(text) &&
+            !ACCEPT_WORD_REGEX.containsMatchIn(text)
+
+    private val RIDE_REQUEST_PHRASE_REGEX = Regex(
+        """\b(?:new\s+(?:ride|trip|order|booking|request|delivery)|(?:ride|trip|order|booking|delivery)\s+request|incoming\s+(?:ride|trip|order|request)|request\s+for\s+(?:a\s+)?(?:ride|trip))\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** A screen counts as a ride request only with a visible Accept control or an explicit request phrase. */
+    fun isLikelyRideRequestScreen(lines: List<String>, acceptButtonVisible: Boolean): Boolean {
+        if (lines.isEmpty()) return false
+        if (acceptButtonVisible) return true
+        return lines.any { RIDE_REQUEST_PHRASE_REGEX.containsMatchIn(it) }
+    }
+
+    private enum class Leg { TRIP, PICKUP, UNKNOWN }
+
+    /** Classifies a number+unit mention by the nearest label before it (same segment) and "away" after it. */
+    private fun classifyLeg(text: String, start: Int, end: Int, prevMentionEnd: Int, vocab: PlatformVocabulary): Leg {
+        val after = text.substring(end, minOf(text.length, end + 24))
+        if (AWAY_AFTER_REGEX.containsMatchIn(after)) return Leg.PICKUP
+        var windowStart = maxOf(0, start - 32, prevMentionEnd)
+        val breakIdx = SEGMENT_BREAK_REGEX.findAll(text.substring(windowStart, start)).lastOrNull()
+        if (breakIdx != null) windowStart += breakIdx.range.last + 1
+        val before = text.substring(windowStart, start).lowercase(Locale.US)
+        var bestPos = -1
+        var best = Leg.UNKNOWN
+        for (label in vocab.pickupLabels) {
+            val pos = before.lastIndexOf(label)
+            if (pos > bestPos) { bestPos = pos; best = Leg.PICKUP }
+        }
+        for (label in vocab.tripLabels) {
+            val pos = before.lastIndexOf(label)
+            // On ties ("pickup distance" vs "distance") the longer/later label wins; trip labels win exact ties.
+            if (pos >= 0 && pos >= bestPos) { bestPos = pos; best = Leg.TRIP }
+        }
+        return best
+    }
+
+    fun extractTripMetrics(title: String?, body: String?, vocab: PlatformVocabulary = GENERIC_VOCABULARY): TripMetrics {
+        val raw = listOfNotNull(title, body).joinToString("\n")
+        if (raw.isBlank()) return TripMetrics(null, null, null, null)
+        val text = PHONE_NUMBER_STRIP_REGEX.replace(raw, " ")
+
+        var tripKm: Double? = null
+        var pickupKm: Double? = null
+        val unknownKm = mutableListOf<Double>()
+        var prevEnd = 0
+        for (m in DISTANCE_MENTION_REGEX.findAll(text)) {
+            val value = m.groupValues[1].toDoubleOrNull()
+            val unit = m.groupValues[2].lowercase(Locale.US)
+            val km = when {
+                value == null || !value.isFinite() || value <= 0.0 -> null
+                unit.startsWith("k") || unit.startsWith("कि") -> value.takeIf { it <= 1000.0 }
+                else -> (value / 1000.0).takeIf { value >= 50.0 && value <= 50000.0 }
+            }
+            if (km != null) {
+                val rounded = round(km * 100.0) / 100.0
+                when (classifyLeg(text, m.range.first, m.range.last + 1, prevEnd, vocab)) {
+                    Leg.TRIP -> if (tripKm == null) tripKm = rounded
+                    Leg.PICKUP -> if (pickupKm == null) pickupKm = rounded
+                    Leg.UNKNOWN -> unknownKm.add(rounded)
+                }
+            }
+            prevEnd = m.range.last + 1
+        }
+        // Unlabelled distances: the trip leg is the longer one; a lone unlabelled value is treated as the trip.
+        if (tripKm == null && unknownKm.isNotEmpty()) tripKm = unknownKm.maxOrNull()
+        if (pickupKm == null && unknownKm.size >= 2 && tripKm != null) {
+            pickupKm = unknownKm.filter { it < tripKm!! }.minOrNull()
+        }
+
+        var tripMin: Int? = null
+        var pickupMin: Int? = null
+        val unknownMin = mutableListOf<Int>()
+        prevEnd = 0
+        for (m in DURATION_MENTION_REGEX.findAll(text)) {
+            val total = if (m.groupValues[3].isNotEmpty()) {
+                (m.groupValues[3].toIntOrNull() ?: 0) * 60
+            } else {
+                (m.groupValues[1].toIntOrNull() ?: 0) * 60 + (m.groupValues[2].toIntOrNull() ?: 0)
+            }
+            if (total in 1..1440) {
+                when (classifyLeg(text, m.range.first, m.range.last + 1, prevEnd, vocab)) {
+                    Leg.TRIP -> if (tripMin == null) tripMin = total
+                    Leg.PICKUP -> if (pickupMin == null) pickupMin = total
+                    Leg.UNKNOWN -> unknownMin.add(total)
+                }
+            }
+            prevEnd = m.range.last + 1
+        }
+        if (tripMin == null && unknownMin.isNotEmpty()) tripMin = unknownMin.maxOrNull()
+        if (pickupMin == null && unknownMin.size >= 2 && tripMin != null) {
+            pickupMin = unknownMin.filter { it < tripMin!! }.minOrNull()
+        }
+        return TripMetrics(tripKm, pickupKm, tripMin, pickupMin)
     }
 
     /**
@@ -447,7 +708,7 @@ object RideAssistFareParser {
             )
         }
 
-        if (NON_RIDE_REGEX.containsMatchIn(rawText)) {
+        if (NON_RIDE_REGEX.containsMatchIn(rawText) || isPostAcceptanceState(rawText)) {
             return ParsedRideOpportunity(
                 platformSlug = slug,
                 platformName = name,

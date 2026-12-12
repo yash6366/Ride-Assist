@@ -4,10 +4,12 @@ import {
   query,
   QueryExecutor,
   withTransaction,
+  commitThenThrow,
 } from '../config/database';
 import { env } from '../config/env';
 import {
   hashDeviceId,
+  hashNetworkKey,
   hashPassword,
   hashPhoneNumber,
   hashRefreshToken,
@@ -131,10 +133,26 @@ async function seedDriverDefaults(client: QueryExecutor, userId: string): Promis
   }
 }
 
+/**
+ * Device IDs and (unverified) phone numbers are client-chosen and free to rotate, so free trials are also
+ * capped per network per 24 h. Over the cap the account still works; it just starts without a trial.
+ */
+async function networkTrialQuotaExceeded(client: QueryExecutor, networkHash: string | null): Promise<boolean> {
+  const cap = env.TRIAL_GRANTS_PER_NETWORK_PER_DAY;
+  if (!networkHash || cap <= 0) return false;
+  const since = new Date(Date.now() - 24 * 3600 * 1000);
+  const res = await client.query<{ n: string | number }>(
+    `SELECT COUNT(*) AS n FROM trial_redemptions WHERE network_hash = $1 AND redeemed_at > $2`,
+    [networkHash, since]
+  );
+  return Number(res.rows[0]?.n ?? 0) >= cap;
+}
+
 async function provisionOneTimeFreeTrial(
   client: QueryExecutor,
   userId: string,
-  phoneHash: string
+  phoneHash: string,
+  networkHash: string | null = null
 ): Promise<boolean> {
   // Check whether this phone number has EVER redeemed a free trial (prevents delete & re-register abuse)
   const redeemed = await client.query<{ id: string }>(
@@ -142,6 +160,10 @@ async function provisionOneTimeFreeTrial(
     [phoneHash]
   );
   if (redeemed.rows.length > 0) {
+    return false;
+  }
+  if (await networkTrialQuotaExceeded(client, networkHash)) {
+    logger.warn('Free trial withheld: per-network daily trial quota reached', { userId });
     return false;
   }
 
@@ -157,9 +179,9 @@ async function provisionOneTimeFreeTrial(
   const expiresAt = new Date(now.getTime() + Number(trialPlan.duration_hours) * 3600 * 1000);
 
   await client.query(
-    `INSERT INTO trial_redemptions (phone_hash, first_user_id, redeemed_at)
-     VALUES ($1, $2, $3)`,
-    [phoneHash, userId, now]
+    `INSERT INTO trial_redemptions (phone_hash, first_user_id, redeemed_at, network_hash)
+     VALUES ($1, $2, $3, $4)`,
+    [phoneHash, userId, now, networkHash]
   );
 
   await client.query(
@@ -325,7 +347,12 @@ export async function registerWithPin(
         [phoneNumber, phoneHash, pinHash]
       );
       const user = inserted.rows[0];
-      const trialGranted = await provisionOneTimeFreeTrial(client, user.id, phoneHash);
+      const trialGranted = await provisionOneTimeFreeTrial(
+        client,
+        user.id,
+        phoneHash,
+        meta.ipAddress ? hashNetworkKey(meta.ipAddress) : null
+      );
       await seedDriverDefaults(client, user.id);
 
       logger.info('Driver 4-digit PIN registration succeeded', {
@@ -411,15 +438,16 @@ export async function loginWithPin(
           [PIN_MAX_ATTEMPTS, lockWindow, user.id]
         );
         const nextAttempts = Number(failUpdate.rows[0]?.pin_failed_attempts ?? 1);
+        // commitThenThrow: the failed-attempt counter must persist (a plain throw rolls it back).
         if (nextAttempts >= PIN_MAX_ATTEMPTS) {
-          throw new AppError(
+          throw commitThenThrow(new AppError(
             'Maximum PIN attempts exceeded. Account locked for 15 minutes.',
             429,
             'PIN_ACCOUNT_LOCKED',
             { retryAfterSeconds: PIN_LOCKOUT_SECONDS }
-          );
+          ));
         }
-        throw new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS');
+        throw commitThenThrow(new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS'));
       }
       if (!user.is_active) {
         throw new AppError('This account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
@@ -511,15 +539,16 @@ export async function changeDriverPin(userId: string, currentPin: string, newPin
           [PIN_MAX_ATTEMPTS, lockWindow, userId]
         );
         const nextAttempts = Number(failUpdate.rows[0]?.pin_failed_attempts ?? 1);
+        // commitThenThrow: the failed-attempt counter must persist (a plain throw rolls it back).
         if (nextAttempts >= PIN_MAX_ATTEMPTS) {
-          throw new AppError(
+          throw commitThenThrow(new AppError(
             'Maximum PIN attempts exceeded. Account locked for 15 minutes.',
             429,
             'PIN_ACCOUNT_LOCKED',
             { retryAfterSeconds: PIN_LOCKOUT_SECONDS }
-          );
+          ));
         }
-        throw new AppError('Current 4-digit PIN is incorrect.', 401, 'INVALID_PIN');
+        throw commitThenThrow(new AppError('Current 4-digit PIN is incorrect.', 401, 'INVALID_PIN'));
       }
       await client.query(
         `UPDATE users SET pin_hash = $1, pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = NOW() WHERE id = $2`,
@@ -638,7 +667,13 @@ export async function guestLogin(rawDeviceId: string, meta: SessionMeta) {
           `SELECT id FROM trial_redemptions WHERE device_hash = $1 OR phone_hash = $1 LIMIT 1`,
           [deviceHash]
         );
-        if (redeemed.rows.length === 0) {
+        const guestNetworkHash = meta.ipAddress ? hashNetworkKey(meta.ipAddress) : null;
+        const quotaExceeded =
+          redeemed.rows.length === 0 && (await networkTrialQuotaExceeded(client, guestNetworkHash));
+        if (quotaExceeded) {
+          logger.warn('Guest free trial withheld: per-network daily trial quota reached', { userId: user.id });
+        }
+        if (redeemed.rows.length === 0 && !quotaExceeded) {
           const planRes = await client.query<{ id: string; duration_hours: number }>(
             `SELECT id, duration_hours FROM subscription_plans WHERE code = 'free_trial_24h' AND is_active = TRUE LIMIT 1`
           );
@@ -647,9 +682,9 @@ export async function guestLogin(rawDeviceId: string, meta: SessionMeta) {
             const now = new Date();
             const expiresAt = new Date(now.getTime() + Number(trialPlan.duration_hours) * 3600 * 1000);
             await client.query(
-              `INSERT INTO trial_redemptions (phone_hash, first_user_id, device_hash, redeemed_at)
-               VALUES ($1, $2, $1, $3)`,
-              [deviceHash, user.id, now]
+              `INSERT INTO trial_redemptions (phone_hash, first_user_id, device_hash, redeemed_at, network_hash)
+               VALUES ($1, $2, $1, $3, $4)`,
+              [deviceHash, user.id, now, guestNetworkHash]
             );
             await client.query(
               `INSERT INTO user_subscriptions (user_id, plan_id, plan_code, status, starts_at, expires_at, auto_renew, renewal_consent_granted)
@@ -724,11 +759,12 @@ export async function refreshSession(refreshToken: string, meta: SessionMeta) {
         logger.warn('Refresh token replay detected; revoked all sessions for user', {
           userId: session.user_id,
         });
-        throw new AppError(
+        // commitThenThrow: the family-wide revocation above must persist despite the failed refresh.
+        throw commitThenThrow(new AppError(
           'Refresh token reuse detected. All sessions have been revoked for security.',
           401,
           'REFRESH_TOKEN_REUSED'
-        );
+        ));
       }
 
       if (session.deleted_at) {

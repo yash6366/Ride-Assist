@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -17,6 +17,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { formatInr, formatShortDate } from '../../utils/fareFilter';
 import { formatClassificationLabel } from '../../utils/opportunityEngine';
 import { radius, spacing, typography } from '../../theme/theme';
+import { getLocalOfferHistory, LocalOfferEntry } from '../../services/localOfferHistory';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -43,7 +44,20 @@ export const RideActivityScreen: React.FC = () => {
   const opportunities = useAppStore((s) => s.opportunities);
   const markActivityStatus = useAppStore((s) => s.markActivityStatus);
 
-  const [viewMode, setViewMode] = useState<'opportunities' | 'activity'>('opportunities');
+  const userId = useAppStore((s) => s.user?.id);
+  const [viewMode, setViewMode] = useState<'opportunities' | 'activity' | 'phone'>('opportunities');
+  const [localOffers, setLocalOffers] = useState<LocalOfferEntry[]>([]);
+
+  useEffect(() => {
+    if (!userId) return;
+    let alive = true;
+    void getLocalOfferHistory(userId).then((items) => {
+      if (alive) setLocalOffers(items);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [userId, viewMode]);
   const [filter, setFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [driverStatusFilter, setDriverStatusFilter] = useState<string>('all');
@@ -110,6 +124,7 @@ export const RideActivityScreen: React.FC = () => {
               [
                 { key: 'opportunities', label: `Scored Opportunities (${opportunities.length})` },
                 { key: 'activity', label: `Activity Log (${recentActivity.length})` },
+                { key: 'phone', label: `On This Phone (${localOffers.length})` },
               ] as const
             ).map((tab) => {
               const active = viewMode === tab.key;
@@ -133,7 +148,58 @@ export const RideActivityScreen: React.FC = () => {
             })}
           </View>
 
-          {viewMode === 'opportunities' ? (
+          {viewMode === 'phone' ? (
+            <>
+              <Text style={[typography.caption, { color: palette.textMuted }]}>
+                Last {localOffers.length} offers detected on this phone, newest first. Works offline. These are
+                detected offers, not accepted or completed rides.
+              </Text>
+              {localOffers.length === 0 ? (
+                <EmptyState
+                  icon="activity"
+                  title="No Offers On This Phone Yet"
+                  description="Offers detected while RideAssist is active are listed here, even without internet."
+                />
+              ) : (
+                localOffers.map((o) => (
+                  <Card key={o.key} style={{ gap: 4 }}>
+                    <View style={styles.rowBetween}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[typography.h3, { color: palette.textPrimary }]}>{o.platformName}</Text>
+                        <Text style={[typography.micro, { color: palette.textMuted }]}>{formatShortDate(o.receivedAt)}</Text>
+                      </View>
+                      <Text style={[typography.h2, { color: palette.primary }]}>{formatInr(o.fareInr)}</Text>
+                    </View>
+                    {o.matchDecision ? (
+                      <Badge
+                        label={o.matchDecision.replace(/_/g, ' ')}
+                        tone={o.matchDecision === 'MATCHED' ? 'success' : 'neutral'}
+                      />
+                    ) : null}
+                    {o.decisionReason ? (
+                      <Text style={[typography.caption, { color: palette.textSecondary }]}>{o.decisionReason}</Text>
+                    ) : null}
+                    <Text style={[typography.micro, { color: palette.textMuted }]}>
+                      {[
+                        o.rideCategory ? o.rideCategory.toUpperCase() : null,
+                        o.pickupDistanceKm !== undefined ? `Pickup ${o.pickupDistanceKm} km` : null,
+                        o.tripDistanceKm !== undefined ? `Trip ${o.tripDistanceKm} km` : null,
+                        o.farePerKmInr !== undefined ? `₹${o.farePerKmInr}/km` : null,
+                        o.estimatedEarningsPerHourInr !== undefined ? `~₹${Math.round(o.estimatedEarningsPerHourInr)}/hr` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' • ') || 'Details not shown in the offer'}
+                    </Text>
+                    {o.pickupInfo || o.dropInfo ? (
+                      <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                        {o.pickupInfo ?? 'Pickup in app'} → {o.dropInfo ?? 'Drop in app'}
+                      </Text>
+                    ) : null}
+                  </Card>
+                ))
+              )}
+            </>
+          ) : viewMode === 'opportunities' ? (
             <>
               <View style={styles.filterRow}>
                 {CLASSIFICATION_FILTERS.map((f) => {

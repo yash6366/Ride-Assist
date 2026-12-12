@@ -45,7 +45,11 @@ export async function verifyWebsitePayment(req: Request, res: Response, next: Ne
 export async function recordWebsiteFailure(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const body = req.body as { razorpayOrderId: string; reason: string };
-    const data = await paymentService.recordWebsitePaymentFailure(body.razorpayOrderId, body.reason);
+    const data = await paymentService.recordWebsitePaymentFailure(
+      body.razorpayOrderId,
+      body.reason,
+      req.get('x-order-access-token') ?? null
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -55,7 +59,7 @@ export async function recordWebsiteFailure(req: Request, res: Response, next: Ne
 export async function getWebsiteOrderStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const orderId = String(req.params.orderId ?? '');
-    const data = await paymentService.getWebsitePaymentOrderStatus(orderId);
+    const data = await paymentService.getWebsitePaymentOrderStatus(orderId, req.get('x-order-access-token') ?? null);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

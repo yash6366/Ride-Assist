@@ -4,6 +4,20 @@ import {
   RideOpportunityEvent,
   SignedEntitlementLease,
 } from '../types';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const INSTALL_ID_KEY = 'rideassist.installId';
+
+export async function getOrCreateInstallId(): Promise<string> {
+  const existing = await AsyncStorage.getItem(INSTALL_ID_KEY).catch(() => null);
+  if (existing && existing.length >= 8) return existing;
+  const id = 'install-' + 'xxxxxxxxxxxx4xxxyxxxxxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+  await AsyncStorage.setItem(INSTALL_ID_KEY, id).catch(() => undefined);
+  return id;
+}
 
 interface RideAssistNativeModuleSpec {
   getAppConfig(): Promise<{ apiBaseUrl: string; appEnv: string }>;
@@ -36,6 +50,10 @@ interface RideAssistNativeModuleSpec {
     toLocation: string | null;
     minimumFarePerKmInr?: number | null;
     maxDistanceKm?: number | null;
+    maxPickupDistanceKm?: number | null;
+    minTripDistanceKm?: number | null;
+    minEarningsPerHourInr?: number | null;
+    preferredRideCategories?: string[];
     maxDurationMin?: number | null;
     minimumOpportunityScore?: number;
     filterConfigured: boolean;
@@ -145,7 +163,8 @@ export const RideAssistNative = {
         // fallback below
       }
     }
-    return 'guest-device-fallback-id';
+    // Never a shared constant (that merged every such device into one guest account): per-install random ID.
+    return getOrCreateInstallId();
   },
 
   async getPermissionStatus(): Promise<AndroidPermissionStatus> {
@@ -230,6 +249,10 @@ export const RideAssistNative = {
     toLocation: string | null;
     minimumFarePerKmInr?: number | null;
     maxDistanceKm?: number | null;
+    maxPickupDistanceKm?: number | null;
+    minTripDistanceKm?: number | null;
+    minEarningsPerHourInr?: number | null;
+    preferredRideCategories?: string[];
     maxDurationMin?: number | null;
     minimumOpportunityScore?: number;
     filterConfigured: boolean;

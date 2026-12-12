@@ -1148,9 +1148,12 @@ export async function listPlatformsForAdmin() {
     is_active: boolean;
     display_order: number;
     updated_at: Date;
+    auto_accept_support: string | null;
+    auto_accept_assessed_at: Date | null;
   }>(
     `SELECT id, slug, name, android_package_name, integration_mode,
-            notification_format_verified, integration_disclosure, brand_color, is_active, display_order, updated_at
+            notification_format_verified, integration_disclosure, brand_color, is_active, display_order, updated_at,
+            auto_accept_support, auto_accept_assessed_at
      FROM supported_platforms
      ORDER BY display_order ASC, name ASC`
   );
@@ -1167,6 +1170,8 @@ export async function listPlatformsForAdmin() {
     isActive: r.is_active,
     displayOrder: r.display_order,
     updatedAt: new Date(r.updated_at).toISOString(),
+    autoAcceptSupport: r.auto_accept_support ?? 'UNSUPPORTED_FOR_AUTO_ACCEPT',
+    autoAcceptAssessedAt: r.auto_accept_assessed_at ? new Date(r.auto_accept_assessed_at).toISOString() : null,
   }));
 }
 
@@ -1403,6 +1408,59 @@ export async function setAdminUserStatus(
  * Aggregated privacy-safe Phase 3 smart detection & parser health diagnostics for Admin Dashboard.
  * Strictly excludes driver phone numbers, private location histories, payment credentials, and raw notification text.
  */
+/**
+ * Smart Match reporting. "Matching accuracy" compares the device's decision with the outcome the DRIVER
+ * recorded (accepted / rejected / dismissed); it is null until drivers record outcomes. Verified acceptances
+ * count only ACCEPTED_VERIFIED, which the server stores only for platforms marked AUTHORIZED.
+ */
+export function summarizeSmartMatch(
+  rows: Array<{ match_decision: string | null; auto_accept_status: string | null; driver_status: string | null }>
+) {
+  const decisionCounts: Record<string, number> = {
+    MATCHED: 0, NOT_MATCHED: 0, INSUFFICIENT_DATA: 0, EXPIRED: 0, PLATFORM_UNSUPPORTED: 0,
+  };
+  const autoAcceptCounts: Record<string, number> = {};
+  let withDecision = 0;
+  let judged = 0;
+  let agreed = 0;
+  let matchedButDeclined = 0;
+  let notMatchedButAccepted = 0;
+  for (const r of rows) {
+    if (r.auto_accept_status) autoAcceptCounts[r.auto_accept_status] = (autoAcceptCounts[r.auto_accept_status] ?? 0) + 1;
+    if (!r.match_decision) continue;
+    withDecision += 1;
+    decisionCounts[r.match_decision] = (decisionCounts[r.match_decision] ?? 0) + 1;
+    const accepted = r.driver_status === 'ACCEPTED_CONFIRMED';
+    const declined = r.driver_status === 'REJECTED_CONFIRMED' || r.driver_status === 'DISMISSED';
+    if (!accepted && !declined) continue;
+    if (r.match_decision === 'MATCHED') {
+      judged += 1;
+      if (accepted) agreed += 1; else matchedButDeclined += 1;
+    } else if (r.match_decision === 'NOT_MATCHED') {
+      judged += 1;
+      if (declined) agreed += 1; else notMatchedButAccepted += 1;
+    }
+  }
+  const attempts = ['ACCEPTED_VERIFIED', 'REJECTED_BY_PLATFORM', 'NOT_VERIFIED', 'TIMED_OUT']
+    .reduce((n, k) => n + (autoAcceptCounts[k] ?? 0), 0);
+  return {
+    offersWithDecision: withDecision,
+    decisionCounts,
+    matchingAccuracy: {
+      driverJudgedOffers: judged,
+      agreementRate: judged > 0 ? Math.round((agreed / judged) * 1000) / 1000 : null,
+      matchedButDriverDeclined: matchedButDeclined,
+      notMatchedButDriverAccepted: notMatchedButAccepted,
+    },
+    autoAccept: {
+      statusCounts: autoAcceptCounts,
+      authorizedAttempts: attempts,
+      verifiedAcceptances: autoAcceptCounts.ACCEPTED_VERIFIED ?? 0,
+      unsupportedPlatformOffers: autoAcceptCounts.UNSUPPORTED_FOR_AUTO_ACCEPT ?? 0,
+    },
+  };
+}
+
 export async function getSmartDetectionDiagnosticsForAdmin() {
   const res = await query<{
     platform_slug: string;
@@ -1412,9 +1470,13 @@ export async function getSmartDetectionDiagnosticsForAdmin() {
     processing_status: string;
     opportunity_score: number;
     extraction_confidence: string;
+    match_decision: string | null;
+    auto_accept_status: string | null;
+    driver_status: string | null;
   }>(
     `SELECT platform_slug, platform_name, parsing_status, classification,
-            processing_status, opportunity_score, extraction_confidence
+            processing_status, opportunity_score, extraction_confidence,
+            match_decision, auto_accept_status, driver_status
      FROM ride_opportunities
      ORDER BY detected_at DESC
      LIMIT 5000`
@@ -1503,6 +1565,7 @@ export async function getSmartDetectionDiagnosticsForAdmin() {
   }
 
   return {
+    smartMatch: summarizeSmartMatch(rows),
     algorithmVersion: OPPORTUNITY_ALGORITHM_VERSION,
     defaultWeights: DEFAULT_SCORING_WEIGHTS,
     classificationThresholds: DEFAULT_CLASSIFICATION_THRESHOLDS,

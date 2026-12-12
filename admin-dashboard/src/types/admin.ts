@@ -226,6 +226,8 @@ export interface AdminPlatformItem {
   isActive: boolean;
   displayOrder: number;
   updatedAt: string;
+  autoAcceptSupport?: 'UNSUPPORTED_FOR_AUTO_ACCEPT' | 'AUTHORIZED';
+  autoAcceptAssessedAt?: string | null;
 }
 
 export interface AdminSupportTicketItem {

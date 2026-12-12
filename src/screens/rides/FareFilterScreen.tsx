@@ -19,7 +19,7 @@ import {
   NOTIFICATION_DELAY_OPTIONS,
   PRESET_MINIMUM_FARES,
 } from '../../constants/config';
-import { FareComparisonMethod } from '../../types';
+import { FareComparisonMethod, RIDE_CATEGORIES, RideCategory } from '../../types';
 import {
   formatComparisonExample,
   formatComparisonSymbol,
@@ -57,6 +57,17 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
   const [maxDistanceInput, setMaxDistanceInput] = useState<string>(
     preferences.maxDistanceKm ? String(preferences.maxDistanceKm) : ''
   );
+  const [maxPickupInput, setMaxPickupInput] = useState<string>(
+    preferences.maxPickupDistanceKm ? String(preferences.maxPickupDistanceKm) : ''
+  );
+  const [minTripInput, setMinTripInput] = useState<string>(
+    preferences.minTripDistanceKm ? String(preferences.minTripDistanceKm) : ''
+  );
+  const [minHourlyInput, setMinHourlyInput] = useState<string>(
+    preferences.minEarningsPerHourInr ? String(preferences.minEarningsPerHourInr) : ''
+  );
+  const [categories, setCategories] = useState<RideCategory[]>(preferences.preferredRideCategories ?? []);
+  const [autoAcceptEnabled, setAutoAcceptEnabled] = useState<boolean>(preferences.autoAcceptEnabled === true);
   const [maxDurationInput, setMaxDurationInput] = useState<string>(
     preferences.maxDurationMin ? String(preferences.maxDurationMin) : ''
   );
@@ -87,6 +98,11 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     setToLocation(preferences.toLocation ?? '');
     setMinFarePerKmInput(preferences.minimumFarePerKmInr ? String(preferences.minimumFarePerKmInr) : '');
     setMaxDistanceInput(preferences.maxDistanceKm ? String(preferences.maxDistanceKm) : '');
+    setMaxPickupInput(preferences.maxPickupDistanceKm ? String(preferences.maxPickupDistanceKm) : '');
+    setMinTripInput(preferences.minTripDistanceKm ? String(preferences.minTripDistanceKm) : '');
+    setMinHourlyInput(preferences.minEarningsPerHourInr ? String(preferences.minEarningsPerHourInr) : '');
+    setCategories(preferences.preferredRideCategories ?? []);
+    setAutoAcceptEnabled(preferences.autoAcceptEnabled === true);
     setMaxDurationInput(preferences.maxDurationMin ? String(preferences.maxDurationMin) : '');
     setMinScoreInput(String(preferences.minimumOpportunityScore ?? 0));
   }, [preferences]);
@@ -117,6 +133,21 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     if (maxDistVal !== null && (!Number.isFinite(maxDistVal) || maxDistVal < 0.5 || maxDistVal > 500)) {
       return 'Maximum distance must be between 0.5 and 500 km.';
     }
+    const maxPickupVal = maxPickupInput.trim() ? Number(maxPickupInput.trim()) : null;
+    if (maxPickupVal !== null && (!Number.isFinite(maxPickupVal) || maxPickupVal < 0.1 || maxPickupVal > 50)) {
+      return 'Maximum pickup distance must be between 0.1 and 50 km.';
+    }
+    const minTripVal = minTripInput.trim() ? Number(minTripInput.trim()) : null;
+    if (minTripVal !== null && (!Number.isFinite(minTripVal) || minTripVal < 0.1 || minTripVal > 500)) {
+      return 'Minimum trip distance must be between 0.1 and 500 km.';
+    }
+    if (minTripVal !== null && maxDistVal !== null && minTripVal > maxDistVal) {
+      return 'Minimum trip distance cannot be more than the maximum distance.';
+    }
+    const minHourlyVal = minHourlyInput.trim() ? Number(minHourlyInput.trim()) : null;
+    if (minHourlyVal !== null && (!Number.isFinite(minHourlyVal) || minHourlyVal < 1 || minHourlyVal > 10000)) {
+      return 'Minimum earnings per hour must be between ₹1 and ₹10,000.';
+    }
     const maxDurVal = maxDurationInput.trim() ? Number(maxDurationInput.trim()) : null;
     if (maxDurVal !== null && (!Number.isFinite(maxDurVal) || maxDurVal < 1 || maxDurVal > 720)) {
       return 'Maximum duration must be between 1 and 720 minutes.';
@@ -134,6 +165,11 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     toLocation: toLocation.trim() || null,
     minimumFarePerKmInr: minFarePerKmInput.trim() ? Number(minFarePerKmInput.trim()) : null,
     maxDistanceKm: maxDistanceInput.trim() ? Number(maxDistanceInput.trim()) : null,
+    maxPickupDistanceKm: maxPickupInput.trim() ? Number(maxPickupInput.trim()) : null,
+    minTripDistanceKm: minTripInput.trim() ? Number(minTripInput.trim()) : null,
+    minEarningsPerHourInr: minHourlyInput.trim() ? Number(minHourlyInput.trim()) : null,
+    preferredRideCategories: categories,
+    autoAcceptEnabled,
     maxDurationMin: maxDurationInput.trim() ? Math.round(Number(maxDurationInput.trim())) : null,
     minimumOpportunityScore: minScoreInput.trim()
       ? Math.max(0, Math.min(100, Math.round(Number(minScoreInput.trim()) || 0)))
@@ -689,6 +725,110 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
             />
           </View>
         </View>
+        <View style={{ gap: 4 }}>
+          <Text style={[typography.micro, { color: palette.textSecondary }]}>MAX PICKUP KM (distance to the rider)</Text>
+          <TextInput
+            value={maxPickupInput}
+            onChangeText={(t) => setMaxPickupInput(t.replace(/[^\d.]/g, '').slice(0, 4))}
+            keyboardType="decimal-pad"
+            placeholder="Optional"
+            placeholderTextColor={palette.textMuted}
+            accessibilityLabel="Maximum pickup distance in kilometres"
+            style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+          />
+          <Text style={[typography.micro, { color: palette.textMuted }]}>
+            Offers whose pickup distance is not shown are held back (not alerted) while this is set.
+          </Text>
+        </View>
+        <View style={{ gap: 4 }}>
+          <Text style={[typography.micro, { color: palette.textSecondary }]}>MIN TRIP KM</Text>
+          <TextInput
+            value={minTripInput}
+            onChangeText={(t) => setMinTripInput(t.replace(/[^\d.]/g, '').slice(0, 5))}
+            keyboardType="decimal-pad"
+            placeholder="Optional"
+            placeholderTextColor={palette.textMuted}
+            accessibilityLabel="Minimum trip distance in kilometres"
+            style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+          />
+        </View>
+        <View style={{ gap: 6 }}>
+          <Text style={[typography.micro, { color: palette.textSecondary }]}>MIN ₹ PER HOUR (estimated)</Text>
+          <TextInput
+            value={minHourlyInput}
+            onChangeText={(t) => setMinHourlyInput(t.replace(/\D/g, '').slice(0, 5))}
+            keyboardType="number-pad"
+            placeholder="Optional"
+            placeholderTextColor={palette.textMuted}
+            accessibilityLabel="Minimum estimated earnings per hour in rupees"
+            style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+          />
+          <Text style={[typography.micro, { color: palette.textMuted }]}>
+            Fare ÷ (time to pickup + trip time). Only checked when the offer shows both times; otherwise it is
+            marked “review needed”.
+          </Text>
+        </View>
+        <View style={{ gap: 6 }}>
+          <Text style={[typography.micro, { color: palette.textSecondary }]}>PREFERRED RIDE TYPES (none selected = any)</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {RIDE_CATEGORIES.map((cat) => {
+              const on = categories.includes(cat);
+              return (
+                <TouchableOpacity
+                  key={cat}
+                  onPress={() => setCategories((prev) => (on ? prev.filter((c) => c !== cat) : [...prev, cat]))}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: on }}
+                  accessibilityLabel={`Ride type ${cat}`}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: on ? palette.accentGreen : palette.border,
+                    backgroundColor: on ? palette.accentGreen : palette.background,
+                  }}
+                >
+                  <Text style={[typography.caption, { color: on ? '#FFFFFF' : palette.textPrimary }]}>
+                    {cat.charAt(0).toUpperCase() + cat.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={[typography.micro, { color: palette.textMuted }]}>
+            When a ride type is selected, offers that do not show their type are marked “review needed”.
+          </Text>
+        </View>
+      </Card>
+
+      {/* Smart Auto-Accept */}
+      <Card style={{ gap: spacing.xs }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <View style={{ flex: 1, paddingRight: spacing.sm }}>
+            <Text style={[typography.h3, { color: palette.textPrimary }]}>Smart Auto-Accept</Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              {autoAcceptEnabled ? 'On — only through authorized platform integrations' : 'Off — you accept every ride yourself'}
+            </Text>
+          </View>
+          <Switch
+            value={autoAcceptEnabled}
+            onValueChange={(val) => {
+              setAutoAcceptEnabled(val);
+              setError(null);
+              setSuccessMsg(null);
+            }}
+            trackColor={{ false: palette.border, true: palette.accentGreen }}
+            thumbColor="#FFFFFF"
+            accessibilityLabel="Enable Smart Auto-Accept for authorized platforms"
+          />
+        </View>
+        <Text style={[typography.micro, { color: palette.textMuted }]}>
+          RideAssist never taps buttons inside Uber, Ola, Rapido or other apps. Automatic acceptance works only
+          for a platform that gives RideAssist an official, authorized integration. No platform does today, so
+          every platform shows “Unsupported for auto-accept”: you still get Smart Match alerts and one-tap
+          “Open ride app”, and you accept in the ride app.
+        </Text>
       </Card>
 
       {/* Dynamic Threshold Preview */}

@@ -1,3 +1,4 @@
+import { networkKeyForIp } from '../utils/crypto';
 import type { RequestHandler } from 'express';
 import rateLimit, { Store } from 'express-rate-limit';
 import Redis from 'ioredis';
@@ -45,14 +46,11 @@ function buildRedisStoreFactory(client: Redis): (prefix: string) => Store {
 }
 
 function normalizeIpKey(rawIp: string | undefined): string {
-  const ip = (rawIp ?? '127.0.0.1').trim();
-  if (ip.startsWith('::ffff:')) return ip.slice(7);
-  if (ip.includes(':')) {
-    const parts = ip.split(':').filter(Boolean);
-    return `${parts.slice(0, 4).join(':')}::/64`;
-  }
-  return ip;
+  return networkKeyForIp(rawIp);
 }
+
+/** IPv4 address or IPv6 /64: rotating addresses inside one subscriber's /64 must not reset the limit. */
+const ipKey = (req: { ip?: string }) => `ip:${normalizeIpKey(req.ip)}`;
 
 function resolveStore(prefix: string): Store | undefined {
   if (customDistributedStoreFactory) {
@@ -99,6 +97,7 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
     legacyHeaders: false,
     passOnStoreError: false,
     store: resolveStore('rl:global:'),
+    keyGenerator: ipKey,
     skip: (req) =>
       req.path === '/api/v1/webhooks/razorpay' ||
       req.path === '/health' ||
@@ -120,6 +119,7 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
     legacyHeaders: false,
     passOnStoreError: false,
     store: resolveStore('rl:auth:'),
+    keyGenerator: ipKey,
     message: {
       success: false,
       error: {
@@ -171,6 +171,7 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
     legacyHeaders: false,
     passOnStoreError: false,
     store: resolveStore('rl:payment:'),
+    keyGenerator: ipKey,
     message: {
       success: false,
       error: {
@@ -187,6 +188,8 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
     legacyHeaders: false,
     passOnStoreError: false,
     store: resolveStore('rl:coupon:'),
+    // Redemption requires auth: limit per account (plus the per-account lockout in couponService).
+    keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : ipKey(req)),
     message: {
       success: false,
       error: {
@@ -203,6 +206,7 @@ function buildLimiters(overrides: RateLimitOverrides = activeOverrides): {
     legacyHeaders: false,
     passOnStoreError: false,
     store: resolveStore('rl:support:'),
+    keyGenerator: ipKey,
     message: {
       success: false,
       error: {

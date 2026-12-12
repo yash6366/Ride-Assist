@@ -21,6 +21,8 @@ import {
   UserSubscription,
   VehicleStatus,
   VehicleType,
+  RideCategory,
+  SmartMatchDecision,
 } from '../types';
 
 export class ApiError extends Error {
@@ -111,8 +113,12 @@ async function refreshAccessTokenSingleFlight(): Promise<boolean> {
         body: JSON.stringify({ refreshToken }),
       });
       if (!res.ok) {
-        await setAuthTokens(null, null);
-        sessionExpiredListener?.();
+        // Only a definitive auth rejection ends the session. 429 / 5xx / proxy errors are transient:
+        // keep the refresh token so the next attempt can succeed instead of logging the driver out mid-shift.
+        if (res.status === 401 || res.status === 403) {
+          await setAuthTokens(null, null);
+          sessionExpiredListener?.();
+        }
         return false;
       }
       const json = (await res.json()) as {
@@ -318,10 +324,25 @@ export const rideAssistApi = {
     estimatedDurationMin?: number;
     notificationTimestamp?: string;
     dedupeKey?: string;
+    matchDecision?: SmartMatchDecision;
+    decisionReason?: string;
+    autoAcceptStatus?: string;
+    rideCategory?: RideCategory;
+    pickupDistanceKm?: number;
+    offerExpiresInSec?: number;
+    pickupEtaMin?: number;
   }) {
     return request<RideOpportunityEvent>('/rides/notifications', {
       method: 'POST',
       body: payload,
+    });
+  },
+
+  /** Offline-buffered offers (history only — the server never re-alerts items flagged deliveredLate). */
+  ingestRideNotificationBatch(notifications: Array<Record<string, unknown> & { deliveredLate?: boolean }>) {
+    return request<{ processedCount: number; rejectedCount: number }>('/rides/notifications/batch', {
+      method: 'POST',
+      body: { notifications },
     });
   },
 

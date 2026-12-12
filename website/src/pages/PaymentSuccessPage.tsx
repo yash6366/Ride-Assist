@@ -5,6 +5,7 @@ import { formatRupees } from '../data/plans'
 import { errorMessage, isApiConfigured } from '../services/api'
 import { getOrderStatus } from '../services/coupon.service'
 import type { OrderStatus } from '../services/coupon.service'
+import { describePurchaseOutcome } from '../lib/purchaseOutcome'
 
 type LoadState = { id: string; data?: OrderStatus; error?: string }
 
@@ -49,6 +50,8 @@ export function PaymentSuccessPage() {
   const error = setupError || current?.error
   const coupon = current?.data
 
+  const headline = describePurchaseOutcome(error, coupon)
+
   async function copyCoupon() {
     if (!coupon?.couponCode) return
     try {
@@ -63,8 +66,10 @@ export function PaymentSuccessPage() {
     <main className="page success-page">
       <div className="container">
         <div className="success-card">
-          <div className="success-icon"><Check size={30} /></div><span className="eyebrow">Verified purchase</span>
-          <h1>Payment Successful!</h1><p>Your RideAssist subscription activation code is ready.</p>
+          {/* Only claim success once the backend has verified the payment and issued a code. */}
+          {headline.success && <div className="success-icon"><Check size={30} /></div>}
+          <span className="eyebrow">{headline.eyebrow}</span>
+          <h1>{headline.title}</h1><p>{headline.detail}</p>
           {error ? <div className="form-error" role="alert"><Info size={17} /> {error}</div> : coupon ? (
             <>
               <div className="success-details">
@@ -75,7 +80,9 @@ export function PaymentSuccessPage() {
               {coupon.couponCode ? (
                 <div className="coupon-box"><span>Activation code</span><strong>{coupon.couponCode}</strong><button type="button" onClick={copyCoupon} aria-label="Copy activation code"><Copy size={18} /> {copied ? 'Copied' : 'Copy'}</button></div>
               ) : (
-                <div className="form-error"><Info size={17} /> Your activation code is not available yet. Please contact support.</div>
+                <div className="form-error"><Info size={17} /> {coupon.couponWithheld
+                  ? 'For your security the activation code is only shown in the browser tab you paid in. Check your WhatsApp, or contact support with your order reference.'
+                  : 'Your activation code is not available yet. Please contact support.'}</div>
               )}
               {coupon.couponCode && coupon.whatsappDelivery === 'sent' && (
                 <p className="coupon-status"><span className="status-dot" /> We've also sent this code to your WhatsApp number.</p>

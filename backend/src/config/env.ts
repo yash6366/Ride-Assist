@@ -36,6 +36,11 @@ const rawEnvSchema = z.object({
   ENTITLEMENT_SIGNING_PRIVATE_KEY: z.string().optional().default(''),
   ENTITLEMENT_SIGNING_PUBLIC_KEY: z.string().optional().default(''),
   ENTITLEMENT_OFFLINE_GRACE_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
+  // Free trials granted per network (IPv4 address / IPv6 /64) per 24 h. 0 disables the cap. CGNAT shares IPv4
+  // addresses, so over the cap the account is still created, just without a free trial.
+  TRIAL_GRANTS_PER_NETWORK_PER_DAY: z.coerce.number().int().min(0).max(1000).default(5),
+  COUPON_MAX_FAILED_ATTEMPTS: z.coerce.number().int().min(3).max(50).default(5),
+  COUPON_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
   COUPON_HMAC_SECRET: z.string().optional().default(''),
   COUPON_ENCRYPTION_KEY: z.string().optional().default(''),
   REDIS_URL: z.string().optional().default(''),
@@ -114,6 +119,9 @@ export interface AppEnv {
   ENTITLEMENT_SIGNING_PRIVATE_KEY: string;
   ENTITLEMENT_SIGNING_PUBLIC_KEY: string;
   ENTITLEMENT_OFFLINE_GRACE_SECONDS: number;
+  TRIAL_GRANTS_PER_NETWORK_PER_DAY: number;
+  COUPON_MAX_FAILED_ATTEMPTS: number;
+  COUPON_LOCKOUT_MINUTES: number;
   COUPON_HMAC_SECRET: string;
   COUPON_ENCRYPTION_KEY: string;
   REDIS_URL: string;

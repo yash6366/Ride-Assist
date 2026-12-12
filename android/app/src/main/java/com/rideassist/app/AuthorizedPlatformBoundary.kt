@@ -44,7 +44,19 @@ interface AuthorizedPlatformDispatchAdapter {
     val supportsAuthorizedAcceptance: Boolean
 
     fun requestAuthorizedAcceptance(externalOfferId: String): AuthorizedAcceptanceResult
+
+    /** Independent read-back that the platform now shows the offer as assigned to this driver. */
+    fun confirmAcceptance(externalOfferId: String): Boolean = false
 }
+
+/** Required before any adapter may be used for automatic acceptance. */
+data class AuthorizationEvidence(
+    /** Official API/SDK documentation or written partner authorization reference. */
+    val documentRef: String,
+    val verifiedOnIsoDate: String,
+    /** Acceptance tested end-to-end against the platform's authorized sandbox/integration environment. */
+    val sandboxVerified: Boolean
+)
 
 object AuthorizedPlatformBoundary {
     private val capabilities: Map<String, PlatformCapabilitySpec> = listOf(
@@ -130,10 +142,45 @@ object AuthorizedPlatformBoundary {
 
     fun getCapabilityRegistry(): List<PlatformCapabilitySpec> = capabilities.values.toList()
 
+    /**
+     * Platforms the driver may ask about that RideAssist deliberately does NOT detect (not in the capability
+     * registry): food-delivery partner apps send orders, not ride offers, and offer no public acceptance API.
+     * Assessed 2026-12-12.
+     */
+    val ASSESSED_NOT_SUPPORTED: Map<String, String> = mapOf(
+        "swiggy" to "Food-delivery orders, not ride offers; no RideAssist parser and no public partner acceptance API.",
+        "zomato" to "Food-delivery orders, not ride offers; no RideAssist parser and no public partner acceptance API."
+    )
+
+    // Production registry is EMPTY: no platform has provided an authorized acceptance API (see report).
+    private val authorizedAdapters = java.util.concurrent.ConcurrentHashMap<String, Pair<AuthorizedPlatformDispatchAdapter, AuthorizationEvidence>>()
+
+    /**
+     * Registers an official integration. Refused unless the adapter is a real partner/ONDC integration AND
+     * authorization is documented AND it was verified in the platform's sandbox.
+     */
+    fun registerAuthorizedAdapter(adapter: AuthorizedPlatformDispatchAdapter, evidence: AuthorizationEvidence): Boolean {
+        val ok = adapter.supportsAuthorizedAcceptance &&
+            adapter.mode != DispatchIntegrationMode.NOTIFICATION_COMPANION_ONLY &&
+            evidence.documentRef.isNotBlank() && evidence.verifiedOnIsoDate.isNotBlank() && evidence.sandboxVerified
+        if (ok) authorizedAdapters[adapter.platformSlug.trim().lowercase()] = adapter to evidence
+        return ok
+    }
+
+    fun authorizedAdapterFor(platformSlug: String): AuthorizedPlatformDispatchAdapter? =
+        authorizedAdapters[platformSlug.trim().lowercase()]?.first
+
+    /** "AUTHORIZED" or "UNSUPPORTED_FOR_AUTO_ACCEPT" — shown on the overlay and in the platform list. */
+    fun autoAcceptSupport(platformSlug: String): String =
+        if (authorizedAdapterFor(platformSlug) != null) "AUTHORIZED" else AutoAcceptStatus.UNSUPPORTED_FOR_AUTO_ACCEPT.name
+
+    internal fun clearAuthorizedAdaptersForTests() = authorizedAdapters.clear()
+
     fun getCapability(platformSlug: String): PlatformCapabilitySpec? =
         capabilities[platformSlug.trim().lowercase()]
 
     fun adapterFor(platformSlug: String): AuthorizedPlatformDispatchAdapter {
+        authorizedAdapterFor(platformSlug)?.let { return it }
         val normalized = platformSlug.trim().lowercase()
         val slug = if (capabilities.containsKey(normalized)) normalized else "unknown"
         return object : AuthorizedPlatformDispatchAdapter {

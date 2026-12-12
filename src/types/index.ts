@@ -139,6 +139,15 @@ export interface RidePreferences {
   toLocation: string | null;
   minimumFarePerKmInr?: number | null;
   maxDistanceKm?: number | null;
+  maxPickupDistanceKm?: number | null;
+  /** Smart Match: minimum trip distance (km). */
+  minTripDistanceKm?: number | null;
+  /** Smart Match: minimum estimated earnings per hour (₹). */
+  minEarningsPerHourInr?: number | null;
+  /** Smart Match: canonical categories (see RIDE_CATEGORIES). Empty = any. */
+  preferredRideCategories?: RideCategory[];
+  /** Smart Auto-Accept switch. Acts only through authorized platform integrations (none exist today). */
+  autoAcceptEnabled?: boolean;
   maxDurationMin?: number | null;
   minimumOpportunityScore?: number;
   scoringWeights?: ScoringWeights;
@@ -265,7 +274,20 @@ export interface RideOpportunityEvent {
   farePerKmInr?: number | null;
   dedupeKey?: string;
   receivedAt: string;
+  matchDecision?: SmartMatchDecision;
+  decisionReason?: string;
+  autoAcceptStatus?: string;
+  rideCategory?: RideCategory;
+  pickupDistanceKm?: number;
+  offerExpiresInSec?: number;
+  pickupEtaMin?: number;
+  /** fare ÷ (pickup ETA + trip time); only present when both times were shown. */
+  estimatedEarningsPerHourInr?: number;
 }
+
+export const RIDE_CATEGORIES = ['auto', 'bike', 'mini', 'sedan', 'suv', 'parcel', 'rental', 'intercity'] as const;
+export type RideCategory = (typeof RIDE_CATEGORIES)[number];
+export type SmartMatchDecision = 'MATCHED' | 'NOT_MATCHED' | 'INSUFFICIENT_DATA' | 'EXPIRED' | 'PLATFORM_UNSUPPORTED';
 
 export interface RideOpportunityItem {
   id: string;

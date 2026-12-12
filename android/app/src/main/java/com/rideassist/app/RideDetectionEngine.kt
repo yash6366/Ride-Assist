@@ -59,7 +59,9 @@ data class DetectionProcessingResult(
     val accepted: Boolean,
     val duplicate: Boolean,
     val request: ActiveRideRequest?,
-    val reason: String
+    val reason: String,
+    /** True when this event only enriched a ride the driver was already alerted about: never alert again. */
+    val alreadyAlerted: Boolean = false
 )
 
 /**
@@ -187,9 +189,17 @@ object RideDetectionEngine {
         )
 
         val existing = currentRequest
-        // If the same ride offer is already active from another source (e.g., notification + accessibility window),
-        // enrich it with accessibility accept-button metadata rather than creating a duplicate.
-        if (existing != null && existing.requestId == fingerprint && (nowMs - existing.detectedAtMs) < 30_000L) {
+        // The same offer seen by both sources often yields slightly different text (the screen shows the drop
+        // address, the notification does not), so fingerprints differ. Same platform + same fare within the
+        // window is treated as the same ride and merged, so the driver is alerted once.
+        val sameRideAsExisting = existing != null && (nowMs - existing.detectedAtMs) < 30_000L && (
+            existing.requestId == fingerprint ||
+                (existing.platformSlug == evaluated.platformSlug && existing.farePaise == farePaise &&
+                    existing.source != source)
+            )
+        // Exception: if the first view was filtered out (e.g. incomplete notification) and this richer view
+        // passes the driver's rules, fall through and raise the alert the driver has not had yet.
+        if (existing != null && sameRideAsExisting && (existing.isEligible || !evaluated.shouldAlertDriver)) {
             val enrichedAccept = existing.hasAcceptAction || hasAcceptAction
             val enrichedLabel = acceptActionLabel ?: existing.acceptActionLabel
             val mergedSource = if (existing.source != source) DetectionSource.HYBRID else existing.source
@@ -207,7 +217,8 @@ object RideDetectionEngine {
                     accepted = true,
                     duplicate = false,
                     request = updated,
-                    reason = "Enriched active ride request with ${source.wireValue} metadata."
+                    reason = "Enriched active ride request with ${source.wireValue} metadata.",
+                    alreadyAlerted = true
                 )
             }
             return DetectionProcessingResult(
@@ -315,11 +326,8 @@ object RideDetectionEngine {
         if (!request.destinationLocation.isNullOrBlank()) {
             parts.add("Drop ${request.destinationLocation}.")
         }
-        if (request.hasAcceptAction) {
-            parts.add("Say Accept, or tap Confirm.")
-        } else {
-            parts.add("Tap Open Ride App to review and accept manually.")
-        }
+        // RideAssist never taps inside third-party apps; acceptance is always done by the driver.
+        parts.add("Accept it in the ride app if you want it.")
         return parts.joinToString(" ")
     }
 }

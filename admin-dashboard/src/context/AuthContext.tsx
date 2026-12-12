@@ -83,9 +83,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
   }, []);
 
   const logout = useCallback(async () => {
-    await adminApi.logout();
-    setAdmin(null);
-    setSessionNotice(null);
+    try {
+      await adminApi.logout();
+    } catch {
+      // Server revocation failed (offline / expired token); local sign-out must still complete.
+    } finally {
+      setAdmin(null);
+      setSessionNotice(null);
+    }
   }, []);
 
   const hasRole = useCallback(

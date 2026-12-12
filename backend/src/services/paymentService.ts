@@ -1380,6 +1380,17 @@ export async function createWebsitePaymentOrder(input: {
   return executeCreateWebsitePaymentOrder(input);
 }
 
+/** Random per-order secret for the buyer's browser; only its SHA-256 is stored. */
+function newOrderAccessToken(): { token: string; hash: string } {
+  const token = crypto.randomBytes(32).toString('base64url');
+  return { token, hash: sha256Hex(token) };
+}
+
+function orderAccessTokenMatches(storedHash: string | null, presented: string | undefined | null): boolean {
+  if (!storedHash || !presented || presented.length < 20 || presented.length > 200) return false;
+  return timingSafeEqualHex(sha256Hex(presented), storedHash);
+}
+
 async function executeCreateWebsitePaymentOrder(input: {
   planCode: 'monthly_199' | 'yearly_1999';
   customerName?: string;
@@ -1423,8 +1434,16 @@ async function executeCreateWebsitePaymentOrder(input: {
           'IDEMPOTENCY_ORDER_FINALIZED'
         );
       }
+      // Only the hash of the original token is stored, so a retry from the same checkout gets a fresh token.
+      const replayToken = newOrderAccessToken();
+      await query(
+        `UPDATE payment_transactions SET order_access_token_hash = $1, updated_at = NOW() WHERE id = $2`,
+        [replayToken.hash, row.id],
+        { role: 'system_auth' }
+      );
       return {
         transactionId: row.id,
+        orderAccessToken: replayToken.token,
         razorpayKeyId: getRazorpayKeyId(),
         orderId: row.razorpay_order_id,
         amountPaise: Number(row.amount_paise),
@@ -1474,10 +1493,11 @@ async function executeCreateWebsitePaymentOrder(input: {
     throw new AppError('Razorpay returned an unexpected order amount or currency.', 502, 'ORDER_MISMATCH');
   }
 
+  const accessToken = newOrderAccessToken();
   const txRes = await query<{ id: string }>(
     `INSERT INTO payment_transactions
-      (user_id, plan_id, razorpay_order_id, amount_paise, currency, status, idempotency_key, source, customer_name, customer_email, customer_phone, metadata)
-     VALUES (NULL, $1, $2, $3, 'INR', 'created', $4, 'website', $5, $6, $7, $8::jsonb)
+      (user_id, plan_id, razorpay_order_id, amount_paise, currency, status, idempotency_key, source, customer_name, customer_email, customer_phone, metadata, order_access_token_hash)
+     VALUES (NULL, $1, $2, $3, 'INR', 'created', $4, 'website', $5, $6, $7, $8::jsonb, $9)
      RETURNING id`,
     [
       plan.id,
@@ -1488,6 +1508,7 @@ async function executeCreateWebsitePaymentOrder(input: {
       input.customerEmail?.trim() || null,
       input.customerPhone?.trim() || null,
       JSON.stringify({ receipt, planCode: plan.code, source: 'website' }),
+      accessToken.hash,
     ],
     { role: 'system_auth' }
   );
@@ -1506,6 +1527,8 @@ async function executeCreateWebsitePaymentOrder(input: {
 
   return {
     transactionId: txRes.rows[0].id,
+    // Required to read the activation code from the public status endpoint and to report a failure.
+    orderAccessToken: accessToken.token,
     razorpayKeyId: keyId,
     orderId: razorpayOrder.id,
     amountPaise: Number(plan.price_paise),
@@ -1731,7 +1754,17 @@ async function executeVerifyWebsitePaymentAndIssueCoupon(payload: {
   };
 }
 
-export async function recordWebsitePaymentFailure(orderId: string, reason: string) {
+export async function recordWebsitePaymentFailure(orderId: string, reason: string, accessToken?: string | null) {
+  const owner = await query<{ order_access_token_hash: string | null }>(
+    `SELECT order_access_token_hash FROM payment_transactions WHERE razorpay_order_id = $1 AND source = 'website' LIMIT 1`,
+    [orderId],
+    { role: 'system_auth' }
+  );
+  // Orders created before migration 028 have no token; newer orders can only be failed by the buyer's browser.
+  const storedHash = owner.rows[0]?.order_access_token_hash ?? null;
+  if (storedHash && !orderAccessTokenMatches(storedHash, accessToken)) {
+    throw new AppError('Pending website payment order not found or already finalized.', 404, 'ORDER_NOT_FOUND');
+  }
   const res = await query<{ id: string; status: string }>(
     `UPDATE payment_transactions
      SET status = 'failed', failure_reason = $1, updated_at = NOW()
@@ -1755,7 +1788,7 @@ export async function recordWebsitePaymentFailure(orderId: string, reason: strin
   return { transactionId: res.rows[0].id, status: res.rows[0].status };
 }
 
-export async function getWebsitePaymentOrderStatus(orderId: string) {
+export async function getWebsitePaymentOrderStatus(orderId: string, accessToken?: string | null) {
   if (!orderId) {
     throw new AppError('Order ID is required.', 400, 'INVALID_ORDER_ID');
   }
@@ -1776,8 +1809,9 @@ export async function getWebsitePaymentOrderStatus(orderId: string) {
     coupon_code_encrypted: string | null;
     coupon_status: string | null;
     coupon_expires_at: Date | null;
+    order_access_token_hash: string | null;
   }>(
-    `SELECT pt.id, pt.razorpay_order_id, pt.razorpay_payment_id, pt.amount_paise,
+    `SELECT pt.order_access_token_hash, pt.id, pt.razorpay_order_id, pt.razorpay_payment_id, pt.amount_paise,
             pt.currency, pt.status, pt.verified_server_side, pt.webhook_verified,
             pt.paid_at, pt.created_at, sp.code AS plan_code, sp.name AS plan_name,
             sc.id AS coupon_id, sc.coupon_code_encrypted, sc.coupon_status, sc.expires_at AS coupon_expires_at
@@ -1795,7 +1829,11 @@ export async function getWebsitePaymentOrderStatus(orderId: string) {
     throw new AppError('Website payment order not found.', 404, 'ORDER_NOT_FOUND');
   }
 
+  // The order ID appears in URLs, browser history and receipts, so it is not a secret on its own: the code is
+  // released only to the browser holding the per-order access token from create-order.
+  const tokenValid = orderAccessTokenMatches(row.order_access_token_hash, accessToken);
   const canReturnCoupon =
+    tokenValid &&
     row.status === 'captured' &&
     (row.verified_server_side || row.webhook_verified) &&
     row.coupon_code_encrypted &&
@@ -1813,6 +1851,7 @@ export async function getWebsitePaymentOrderStatus(orderId: string) {
     planCode: row.plan_code,
     planName: row.plan_name,
     couponCode: canReturnCoupon ? decryptCouponCode(row.coupon_code_encrypted!) : null,
+    couponWithheld: !tokenValid && Boolean(row.coupon_code_encrypted),
     couponExpiresAt: row.coupon_expires_at ? new Date(row.coupon_expires_at).toISOString() : null,
     // Whether the activation code was also sent to the buyer's WhatsApp
     whatsappDelivery: canReturnCoupon ? await getBuyerWhatsappStatus(row.coupon_id) : null,
