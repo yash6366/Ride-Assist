@@ -15,8 +15,8 @@ import { formatDateTimeIst } from '../utils/format';
 const changePasswordSchema = z
   .object({
     currentPassword: z.string().min(8, 'Enter your current password.'),
-    newPassword: z.string().min(10, 'New password must be at least 10 characters.'),
-    confirmPassword: z.string().min(10, 'Confirm your new password.'),
+    newPassword: z.string().min(8, 'New password must be at least 8 characters.'),
+    confirmPassword: z.string().min(8, 'Confirm your new password.'),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
     message: 'New passwords do not match.',

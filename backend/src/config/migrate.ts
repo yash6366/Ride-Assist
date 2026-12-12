@@ -13,8 +13,8 @@ const WEAK_BOOTSTRAP_PASSWORDS = new Set([
 ]);
 
 export function validateBootstrapPassword(password: string): void {
-  if (password.length < 12) {
-    throw new Error('INITIAL_ADMIN_PASSWORD must be at least 12 characters long.');
+  if (password.length < 8) {
+    throw new Error('INITIAL_ADMIN_PASSWORD must be at least 8 characters long.');
   }
   if (WEAK_BOOTSTRAP_PASSWORDS.has(password.trim().toLowerCase())) {
     throw new Error('INITIAL_ADMIN_PASSWORD must not be a known default or weak password.');

@@ -161,7 +161,7 @@ export const adminCreateAdminUserSchema = z.object({
   phoneNumber: z.string().trim().min(10).max(20),
   password: z
     .string()
-    .min(10, 'Password must be at least 10 characters.')
+    .min(8, 'Password must be at least 8 characters.')
     .max(128, 'Password must be at most 128 characters.'),
   role: z.enum(['admin', 'super_admin']),
 });

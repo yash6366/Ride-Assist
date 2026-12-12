@@ -30,7 +30,7 @@ export const adminChangePasswordSchema = z.object({
   currentPassword: z.string().min(8).max(128),
   newPassword: z
     .string()
-    .min(10, 'New password must be at least 10 characters.')
+    .min(8, 'New password must be at least 8 characters.')
     .max(128),
 });
 

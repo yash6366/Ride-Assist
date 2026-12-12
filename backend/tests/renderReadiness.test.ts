@@ -74,8 +74,9 @@ describe('RideAssist Backend — Render Deployment Readiness Suite', () => {
 
     it('rejects weak or default bootstrap passwords', () => {
       expect(() => validateBootstrapPassword('Admin@123')).toThrow();
-      expect(() => validateBootstrapPassword('short1A!')).toThrow();
+      expect(() => validateBootstrapPassword('Sh1!a')).toThrow();
       expect(() => validateBootstrapPassword('alllowercase123!')).toThrow();
+      expect(() => validateBootstrapPassword('Boot1A!x')).not.toThrow();
       expect(() => validateBootstrapPassword('StrongBoot#2026!')).not.toThrow();
     });
 

@@ -292,8 +292,8 @@ export async function ensureDatabaseReady(): Promise<void> {
         `SELECT id FROM users WHERE role = 'super_admin' AND deleted_at IS NULL LIMIT 1`
       );
       if (existingSuperAdmin.rows.length === 0) {
-        if (env.NODE_ENV !== 'test' && env.INITIAL_ADMIN_PASSWORD.length < 10) {
-          throw new Error('INITIAL_ADMIN_PASSWORD must be at least 10 characters.');
+        if (env.NODE_ENV !== 'test' && env.INITIAL_ADMIN_PASSWORD.length < 8) {
+          throw new Error('INITIAL_ADMIN_PASSWORD must be at least 8 characters.');
         }
         const passwordHash = await hashPassword(env.INITIAL_ADMIN_PASSWORD);
         await query(

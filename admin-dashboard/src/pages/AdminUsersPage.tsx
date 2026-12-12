@@ -23,7 +23,7 @@ const createAdminSchema = z.object({
     .string()
     .trim()
     .regex(/^(\+91)?[6-9]\d{9}$/, 'Enter a valid 10-digit Indian phone number.'),
-  password: z.string().min(10, 'Password must be at least 10 characters.'),
+  password: z.string().min(8, 'Password must be at least 8 characters.'),
   role: z.enum(['admin', 'super_admin']),
 });
 
