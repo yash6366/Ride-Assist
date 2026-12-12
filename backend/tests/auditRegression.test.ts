@@ -13,6 +13,10 @@ const ADMIN_PASSWORD = 'Audit#Admin2026!';
 const DRIVER_PHONE = '9876543210';
 const DRIVER_PIN = '4321';
 
+const previousRazorpayKeyId = env.RAZORPAY_KEY_ID;
+const previousRazorpayKeySecret = env.RAZORPAY_KEY_SECRET;
+env.RAZORPAY_KEY_ID = 'rzp_test_rideassist';
+env.RAZORPAY_KEY_SECRET = 'rideassist-test-razorpay-secret';
 const app = createApp();
 
 describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities & Pagination', () => {
@@ -70,6 +74,8 @@ describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities 
 
   afterAll(() => {
     setRazorpayGatewayForTesting(null);
+    env.RAZORPAY_KEY_ID = previousRazorpayKeyId;
+    env.RAZORPAY_KEY_SECRET = previousRazorpayKeySecret;
   });
 
   it('shows unredeemed website payments in admin payments list & detail and revokes redeemed coupon on full refund', async () => {

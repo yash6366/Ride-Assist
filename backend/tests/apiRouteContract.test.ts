@@ -21,7 +21,11 @@ const ADMIN_EMAIL = 'contract-admin@rideassist.test';
 const ADMIN_PASSWORD = 'Contract#Admin2026!';
 
 const previousCors = env.CORS_ALLOWED_ORIGINS;
+const previousRazorpayKeyId = env.RAZORPAY_KEY_ID;
+const previousRazorpayKeySecret = env.RAZORPAY_KEY_SECRET;
 env.CORS_ALLOWED_ORIGINS = [ADMIN_ORIGIN, WEBSITE_ORIGIN];
+env.RAZORPAY_KEY_ID = 'rzp_test_rideassist';
+env.RAZORPAY_KEY_SECRET = 'rideassist-test-razorpay-secret';
 const app = createApp();
 
 function refreshCookieFrom(res: request.Response): string {
@@ -74,6 +78,8 @@ describe('Production API contract — routes the deployed frontends call', () =>
   afterAll(() => {
     setRazorpayGatewayForTesting(null);
     env.CORS_ALLOWED_ORIGINS = previousCors;
+    env.RAZORPAY_KEY_ID = previousRazorpayKeyId;
+    env.RAZORPAY_KEY_SECRET = previousRazorpayKeySecret;
   });
 
   describe('Admin authentication (admin dashboard)', () => {
