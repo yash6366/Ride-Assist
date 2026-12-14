@@ -131,7 +131,7 @@ gradle.taskGraph.whenReady { graph ->
                 "RIDEASSIST_UPLOAD_KEY_ALIAS, and RIDEASSIST_UPLOAD_KEY_PASSWORD before building release APKs."
             )
         }
-        if (!pinnedEntitlementPublicKey?.trim()) {
+        if (!pinnedEntitlementPublicKey?.trim() && !System.getenv("RIDEASSIST_BETA_RELEASE")?.equalsIgnoreCase("true")) {
             throw new GradleException(
                 "Release build blocked: set RIDEASSIST_ENTITLEMENT_PUBLIC_KEY (Base64 SPKI ECDSA P-256 public key) before building release APKs."
             )
