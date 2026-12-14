@@ -63,8 +63,6 @@ class AccessibilityComparisonTests {
 
     // ---- notification ↔ screen correlation ----
 
-    private val cfg = SmartFilterConfig(minimumFareInr = 100)
-
     private fun notif(fare: Int, nowMs: Long) = RideDetectionEngine.processCandidate(
         packageName = "com.ubercab.driver",
         title = "New trip request",
@@ -73,7 +71,7 @@ class AccessibilityComparisonTests {
         sourceKey = "n:$fare",
         postTimeMs = nowMs,
         nowMs = nowMs,
-        config = cfg,
+        minimumFareInr = 100,
         hasAcceptAction = false,
         acceptActionLabel = null,
         screenType = ScreenInspectionType.NOTIFICATION_ONLY
@@ -87,7 +85,7 @@ class AccessibilityComparisonTests {
         sourceKey = "a11y:com.ubercab.driver",
         postTimeMs = nowMs,
         nowMs = nowMs,
-        config = cfg,
+        minimumFareInr = 100,
         hasAcceptAction = true,
         acceptActionLabel = "Accept",
         screenType = ScreenInspectionType.STANDARD_ACCESSIBLE

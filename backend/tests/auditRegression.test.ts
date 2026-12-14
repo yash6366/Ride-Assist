@@ -186,7 +186,7 @@ describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities 
     }
   });
 
-  it('returns post-commit opportunity decision and verifies earnings on confirm_accepted', async () => {
+  it('ingests a ride, verifies earnings on driver-marked completion, and suppresses duplicates', async () => {
     const regRes = await request(app)
       .post('/api/v1/auth/register')
       .send({ phoneNumber: '9876543299', pin: DRIVER_PIN });
@@ -218,14 +218,14 @@ describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities 
         dedupeKey: 'audit-opp-dedupe-1',
       });
     expect(ingestRes.status).toBe(201);
-    const opportunityId = ingestRes.body.data.opportunityId as string;
+    const activityId = ingestRes.body.data.activityId as string;
 
-    const decisionRes = await request(app)
-      .post(`/api/v1/rides/opportunities/${opportunityId}/decision`)
+    const completeRes = await request(app)
+      .patch(`/api/v1/rides/activity/${activityId}`)
       .set('Authorization', `Bearer ${driverToken}`)
-      .send({ action: 'confirm_accepted' });
-    expect(decisionRes.status).toBe(200);
-    expect(decisionRes.body.data.driverStatus).toBe('ACCEPTED_CONFIRMED');
+      .send({ status: 'driver_marked_completed' });
+    expect(completeRes.status).toBe(200);
+    expect(completeRes.body.data.earningsVerified).toBe(true);
 
     const analyticsRes = await request(app)
       .get('/api/v1/rides/analytics')
@@ -248,23 +248,6 @@ describe('Audit Regression Suite — Security, Refunds, Payments, Opportunities 
       });
     expect([200, 201]).toContain(dupIngestRes.status);
     expect(dupIngestRes.body.data.duplicate).toBe(true);
-
-    // NEW-05: Float pagination parameters on /rides/opportunities do not throw 500
-    const oppListRes = await request(app)
-      .get('/api/v1/rides/opportunities?page=1.5&limit=10.5')
-      .set('Authorization', `Bearer ${driverToken}`);
-    expect(oppListRes.status).toBe(200);
-
-    // NEW-18: Foreign/unknown opportunityId in delivery tracking returns 404
-    const deliveryErrRes = await request(app)
-      .post('/api/v1/rides/notifications/delivery')
-      .set('Authorization', `Bearer ${driverToken}`)
-      .send({
-        opportunityId: '00000000-0000-4000-8000-000000000099',
-        deliveryChannel: 'overlay',
-        delivered: true,
-      });
-    expect(deliveryErrRes.status).toBe(404);
   });
 
   it('blocks guest accounts from privileged endpoints and allows upgrade-guest (PF-06)', async () => {

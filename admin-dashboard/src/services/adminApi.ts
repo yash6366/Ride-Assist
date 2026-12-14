@@ -156,22 +156,43 @@ apiClient.interceptors.response.use(
   }
 );
 
-/** Smart Match reporting from /admin/diagnostics (see backend summarizeSmartMatch). */
-export interface SmartMatchSummary {
-  offersWithDecision: number;
-  decisionCounts: Record<string, number>;
-  matchingAccuracy: {
-    driverJudgedOffers: number;
-    agreementRate: number | null;
-    matchedButDriverDeclined: number;
-    notMatchedButDriverAccepted: number;
+/** Privacy-safe platform/parser diagnostics from /admin/diagnostics. */
+export interface SmartDiagnosticsData {
+  platformCapabilities?: Array<{
+    platformSlug: string;
+    platformName: string;
+    integrationMode: string;
+    supportsNotificationDetection: boolean;
+    supportsOfficialApi: boolean;
+    integrationStatus: string;
+  }>;
+  platformHealthMetrics?: Array<{
+    platformSlug: string;
+    platformName: string;
+    integrationMode: string;
+    supportsNotificationDetection: boolean;
+    supportsOfficialApi: boolean;
+    integrationStatus: string;
+    parserVersion: string;
+    parserStatus: string;
+    supportedFields: string[];
+    successfulParseCount: number;
+    failedParseCount: number;
+    unsupportedFormatCount: number;
+    lastObservedAt: string | null;
+    lastDiagnosticAt: string;
+  }>;
+  alertDeliverySummary?: {
+    totalLogs: number;
+    byStatus: Record<string, number>;
+    averageProcessingLatencyMs: number | null;
   };
-  autoAccept: {
-    statusCounts: Record<string, number>;
-    authorizedAttempts: number;
-    verifiedAcceptances: number;
-    unsupportedPlatformOffers: number;
+  apiHealth?: {
+    status: string;
+    authorizedAutoAcceptanceAvailable: boolean;
+    version: string;
   };
+  privacyNotice: string;
 }
 
 export const adminApi = {
@@ -364,71 +385,8 @@ export const adminApi = {
     return res.data.data;
   },
 
-  async getSmartDiagnostics(): Promise<{
-    smartMatch?: SmartMatchSummary;
-    algorithmVersion: string;
-    totalEvaluatedOpportunities: number;
-    averageScore: number;
-    incompleteOrErrorCount: number;
-    classificationCounts: Record<string, number>;
-    parserHealthCounts: Record<string, number>;
-    platformMetrics: Array<{
-      platformSlug: string;
-      platformName: string;
-      total: number;
-      eligible: number;
-      incomplete: number;
-      averageScore: number;
-      averageConfidence: number;
-    }>;
-    platformHealthMetrics?: Array<{
-      platformSlug: string;
-      platformName: string;
-      integrationMode: string;
-      supportsNotificationDetection: boolean;
-      supportsOfficialApi: boolean;
-      integrationStatus: string;
-      parserVersion: string;
-      parserStatus: string;
-      supportedFields: string[];
-      successfulParseCount: number;
-      failedParseCount: number;
-      unsupportedFormatCount: number;
-      lastObservedAt: string | null;
-      lastDiagnosticAt: string;
-    }>;
-    alertDeliverySummary?: {
-      totalLogs: number;
-      byStatus: Record<string, number>;
-      averageProcessingLatencyMs: number | null;
-    };
-    apiHealth?: {
-      status: string;
-      authorizedAutoAcceptanceAvailable: boolean;
-      version: string;
-    };
-    privacyNotice: string;
-  }> {
-    const res = await apiClient.get<
-      ApiEnvelope<{
-        algorithmVersion: string;
-        totalEvaluatedOpportunities: number;
-        averageScore: number;
-        incompleteOrErrorCount: number;
-        classificationCounts: Record<string, number>;
-        parserHealthCounts: Record<string, number>;
-        platformMetrics: Array<{
-          platformSlug: string;
-          platformName: string;
-          total: number;
-          eligible: number;
-          incomplete: number;
-          averageScore: number;
-          averageConfidence: number;
-        }>;
-        privacyNotice: string;
-      }>
-    >('/admin/diagnostics');
+  async getSmartDiagnostics(): Promise<SmartDiagnosticsData> {
+    const res = await apiClient.get<ApiEnvelope<SmartDiagnosticsData>>('/admin/diagnostics');
     return res.data.data;
   },
 

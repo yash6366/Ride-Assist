@@ -10,16 +10,6 @@ import org.junit.Test
 
 class RideAssistAccessibilityUpgradeTests {
 
-    private val defaultConfig = SmartFilterConfig(
-        minimumFareInr = 250,
-        maximumFareInr = 2000,
-        fareComparisonMethod = "gte",
-        locationFilterEnabled = true,
-        fromLocation = "Majestic",
-        toLocation = "Electronic City",
-        maxDistanceKm = 30.0
-    )
-
     @Before
     fun setUp() {
         RideDetectionEngine.resetForTests()
@@ -35,7 +25,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "notif-1",
             postTimeMs = 10_000L,
             nowMs = 10_100L,
-            config = defaultConfig
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City"
         )
 
         assertTrue(res.accepted)
@@ -60,7 +50,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "notif-uber-1",
             postTimeMs = 20_000L,
             nowMs = 20_100L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = false,
             screenType = ScreenInspectionType.NOTIFICATION_ONLY
         )
@@ -76,7 +66,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "a11y:com.ubercab.driver",
             postTimeMs = 20_500L,
             nowMs = 20_500L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = true,
             acceptActionLabel = "Accept Ride",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
@@ -95,7 +85,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "a11y:com.ubercab.driver",
             postTimeMs = 21_000L,
             nowMs = 21_000L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = true,
             acceptActionLabel = "Accept Ride",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
@@ -114,7 +104,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "a11y:com.example.localtaxi.driver",
             postTimeMs = 30_000L,
             nowMs = 30_100L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = true,
             acceptActionLabel = "Accept",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
@@ -134,7 +124,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "a11y:1",
             postTimeMs = 1000L,
             nowMs = 1000L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = true,
             acceptActionLabel = "Accept",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
@@ -171,7 +161,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "n:1",
             postTimeMs = 1000L,
             nowMs = 1000L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = false,
             screenType = ScreenInspectionType.CUSTOM_RENDERED
         ).request!!
@@ -222,7 +212,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "a11y:stop-test",
             postTimeMs = 1000L,
             nowMs = 1000L,
-            config = defaultConfig,
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City",
             hasAcceptAction = true,
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
         ).request!!
@@ -249,7 +239,7 @@ class RideAssistAccessibilityUpgradeTests {
             sourceKey = "n:2",
             postTimeMs = 3000L,
             nowMs = 3000L,
-            config = defaultConfig
+            minimumFareInr = 250, comparisonMethod = "gte", locationFilterEnabled = true, fromLocation = "Majestic", toLocation = "Electronic City"
         )
         assertFalse(blockedNext.accepted)
     }

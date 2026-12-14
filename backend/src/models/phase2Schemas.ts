@@ -27,44 +27,13 @@ export const adminRefundSchema = z.object({
   idempotencyKey: z.string().trim().min(4).max(120).optional(),
 });
 
-/** Canonical ride categories — must match RideAssistFareParser.RIDE_CATEGORIES on Android. */
-export const RIDE_CATEGORIES = ['parcel', 'rental', 'intercity', 'suv', 'auto', 'bike', 'sedan', 'mini'] as const;
-export const MATCH_DECISIONS = ['MATCHED', 'NOT_MATCHED', 'INSUFFICIENT_DATA', 'EXPIRED', 'PLATFORM_UNSUPPORTED'] as const;
-export const AUTO_ACCEPT_STATUSES = [
-  'NOT_ATTEMPTED', 'DISABLED_BY_DRIVER', 'EMERGENCY_STOPPED', 'NOT_MATCHED', 'NOT_ENTITLED',
-  'UNSUPPORTED_FOR_AUTO_ACCEPT', 'EXPIRED', 'DUPLICATE_ATTEMPT', 'ACCEPTED_VERIFIED',
-  'REJECTED_BY_PLATFORM', 'NOT_VERIFIED', 'TIMED_OUT',
-] as const;
-/** Statuses that claim a request reached a platform — only credible for AUTHORIZED platforms. */
-export const AUTO_ACCEPT_ATTEMPT_STATUSES: ReadonlySet<string> = new Set([
-  'DUPLICATE_ATTEMPT', 'ACCEPTED_VERIFIED', 'REJECTED_BY_PLATFORM', 'NOT_VERIFIED', 'TIMED_OUT',
-]);
-
 export const updateRidePreferencesSchema = z.object({
   minimumFareInr: z.number().int().min(1).max(50000).optional(),
-  maximumFareInr: z.number().int().min(1).max(50000).nullable().optional(),
   fareComparisonMethod: z.enum(['gte', 'gt', 'eq']).optional(),
   notificationDelaySeconds: z.number().int().min(1).max(5).optional(),
   locationFilterEnabled: z.boolean().optional(),
   fromLocation: z.string().trim().max(200).nullable().optional(),
   toLocation: z.string().trim().max(200).nullable().optional(),
-  minimumFarePerKmInr: z.number().finite().min(1).max(500).nullable().optional(),
-  maxDistanceKm: z.number().finite().min(0.5).max(500).nullable().optional(),
-  maxPickupDistanceKm: z.number().finite().min(0.1).max(50).nullable().optional(),
-  minTripDistanceKm: z.number().finite().min(0.1).max(500).nullable().optional(),
-  minEarningsPerHourInr: z.number().finite().min(1).max(10000).nullable().optional(),
-  preferredRideCategories: z.array(z.enum(RIDE_CATEGORIES)).max(RIDE_CATEGORIES.length).optional(),
-  autoAcceptEnabled: z.boolean().optional(),
-  maxDurationMin: z.number().int().min(1).max(720).nullable().optional(),
-  minimumOpportunityScore: z.number().int().min(0).max(100).optional(),
-  scoringWeights: z
-    .object({
-      fareWeight: z.number().min(0).max(100),
-      routeWeight: z.number().min(0).max(100),
-      confidenceWeight: z.number().min(0).max(100),
-      detailWeight: z.number().min(0).max(100),
-    })
-    .optional(),
   filterConfigured: z.boolean().optional(),
   assistantActive: z.boolean().optional(),
   floatingOverlayEnabled: z.boolean().optional(),
@@ -134,14 +103,6 @@ export const ingestRideNotificationSchema = z.object({
   estimatedDurationMin: z.number().int().min(0).max(1440).optional(),
   notificationTimestamp: z.string().datetime().optional(),
   dedupeKey: z.string().trim().min(4).max(128).optional(),
-  // Smart Match result computed on the device (never trusted for acceptance claims — see rideService).
-  matchDecision: z.enum(MATCH_DECISIONS).optional(),
-  decisionReason: z.string().trim().max(200).optional(),
-  rideCategory: z.enum(RIDE_CATEGORIES).optional(),
-  pickupDistanceKm: z.number().finite().min(0).max(100).optional(),
-  offerExpiresInSec: z.number().int().min(1).max(600).optional(),
-  pickupEtaMin: z.number().int().min(0).max(240).optional(),
-  autoAcceptStatus: z.enum(AUTO_ACCEPT_STATUSES).optional(),
 });
 
 export const ingestRideBatchSchema = z.object({
@@ -204,33 +165,17 @@ export const adminToggleAdminUserSchema = z.object({
   isActive: z.boolean(),
 });
 
-export const opportunityDecisionSchema = z.object({
-  action: z.enum([
-    'view',
-    'open_partner_app',
-    'dismiss',
-    'snooze',
-    'confirm_accepted',
-    'confirm_rejected',
-    'mark_outcome_unknown',
-  ]),
-  snoozeMinutes: z.number().int().min(1).max(240).optional(),
-  notes: z.string().trim().max(240).optional(),
-});
-
 export const snoozeAlertsSchema = z.object({
   minutes: z.number().int().min(0).max(240),
 });
 
 export const recordDeliveryDiagnosticSchema = z.object({
-  opportunityId: z.string().uuid().optional(),
   platformSlug: z.string().trim().min(1).max(40),
   deliveryChannel: z.string().trim().min(1).max(40).default('android_notification'),
   deliveryStatus: z.enum([
     'delivered',
     'suppressed_quiet_hours',
     'suppressed_snoozed',
-    'suppressed_score',
     'suppressed_permission',
     'cancelled_assistant_off',
     'failed',

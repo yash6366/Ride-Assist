@@ -121,26 +121,9 @@ class RideAssistAccessibilityService : AccessibilityService() {
                 return plan
             }
 
-            if (plan.strategy == AcceptanceStrategy.OFFICIAL_PARTNER_API) {
-                // Only reachable with a registered authorized adapter; success requires a confirmed read-back.
-                val outcome = AutoAcceptCoordinator.shared.attempt(
-                    offerKey = request.requestId,
-                    externalOfferId = request.requestId,
-                    platformSlug = request.platformSlug,
-                    decision = if (request.isEligible) SmartMatchDecision.MATCHED else SmartMatchDecision.NOT_MATCHED,
-                    autoAcceptEnabled = true,
-                    entitled = RideAssistConfigStore.hasValidEntitlement(context),
-                    emergencyStopped = false,
-                    offerDeadlineMs = null
-                )
-                val nextState = if (outcome.status == AutoAcceptStatus.ACCEPTED_VERIFIED) RideRequestState.ACCEPTED_VERIFIED else RideRequestState.ACCEPTANCE_FAILED
-                RideDetectionEngine.transitionState(request.requestId, nextState, outcome.message)
-                RideAssistSpeechAndHapticManager.speak(context, outcome.message)
-                RideAssistForegroundService.refreshRunningOverlay()
-                return plan
-            }
-
-            if (plan.strategy == AcceptanceStrategy.ACCESSIBILITY_ACTION && service != null) {
+            // RideAssist never taps inside third-party apps. Every "accept" path simply brings the ride app
+            // to the front so the driver taps Accept themselves.
+            if (service != null) {
                 service.executeAccessibilityAcceptAndVerify(request)
             }
             return plan
@@ -183,6 +166,7 @@ class RideAssistAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastInspectedPackage: String? = null
     private var lastInspectionMs: Long = 0L
+    private var lastDetectedOffer: DetectedOffer? = null
     private var pendingVerificationRunnable: Runnable? = null
     private var trailingInspectionRunnable: Runnable? = null
 
@@ -268,8 +252,6 @@ class RideAssistAccessibilityService : AccessibilityService() {
         val combinedText = rideLines.joinToString("\n")
         if (combinedText.isBlank()) return
 
-        val smartConfig = RideAssistConfigStore.buildSmartFilterConfig(this)
-
         val result = RideDetectionEngine.processCandidate(
             packageName = pkg,
             title = null,
@@ -278,35 +260,48 @@ class RideAssistAccessibilityService : AccessibilityService() {
             sourceKey = "a11y:$pkg",
             postTimeMs = now,
             nowMs = now,
-            config = smartConfig,
+            minimumFareInr = RideAssistConfigStore.getMinimumFare(this),
+            comparisonMethod = RideAssistConfigStore.getComparisonMethod(this),
+            locationFilterEnabled = RideAssistConfigStore.isLocationFilterEnabled(this),
+            fromLocation = RideAssistConfigStore.getFromLocation(this),
+            toLocation = RideAssistConfigStore.getToLocation(this),
             hasAcceptAction = snapshot.acceptButtonVisible,
             acceptActionLabel = snapshot.acceptNodeText,
             screenType = snapshot.screenType
         )
 
-        if (!result.accepted || result.duplicate || result.alreadyAlerted) return
+        if (!result.accepted || result.duplicate) return
         val req = result.request ?: return
 
         if (req.isEligible) {
-            emitDetectedRequest(req)
-            RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.ELIGIBLE_RIDE)
-            val spoken = RideDetectionEngine.formatSpokenSummary(req)
-            RideAssistSpeechAndHapticManager.announceForTalkBack(this, spoken)
-            RideAssistSpeechAndHapticManager.speak(this, spoken) {
-                if (RideAssistConfigStore.isVoiceConfirmationEnabled(this) &&
-                    !RideDetectionEngine.isEmergencyStopped() &&
-                    req.state == RideRequestState.AWAITING_CONFIRMATION
-                ) {
-                    startVoiceConfirmationForRequest(req.requestId)
+            if (!result.alreadyAlerted) {
+                emitDetectedRequest(req)
+                RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.ELIGIBLE_RIDE)
+                val spoken = RideDetectionEngine.formatSpokenSummary(req)
+                RideAssistSpeechAndHapticManager.announceForTalkBack(this, spoken)
+                RideAssistSpeechAndHapticManager.speak(this, spoken) {
+                    if (RideAssistConfigStore.isVoiceConfirmationEnabled(this) &&
+                        !RideDetectionEngine.isEmergencyStopped() &&
+                        req.state == RideRequestState.AWAITING_CONFIRMATION
+                    ) {
+                        startVoiceConfirmationForRequest(req.requestId)
+                    }
                 }
+                RideAssistForegroundService.dispatchAlertToRunningOverlay(
+                    platformName = req.platformName,
+                    packageName = req.packageName,
+                    fareInr = req.fareInr,
+                    pickupInfo = req.pickupLocation,
+                    dropInfo = req.destinationLocation
+                )
             }
-            RideAssistForegroundService.dispatchAlertToRunningOverlay(
-                platformName = req.platformName,
-                packageName = req.packageName,
-                fareInr = req.fareInr,
-                pickupInfo = req.pickupLocation,
-                dropInfo = req.destinationLocation
-            )
+            if (RideAssistConfigStore.isAutoAcceptAuthorized(this) &&
+                !RideDetectionEngine.isEmergencyStopped() &&
+                req.state == RideRequestState.AWAITING_CONFIRMATION &&
+                snapshot.acceptButtonVisible
+            ) {
+                requestManualOrAutoAcceptance(this, req.requestId, manualConfirm = false)
+            }
         }
     }
 
@@ -345,23 +340,69 @@ class RideAssistAccessibilityService : AccessibilityService() {
 
     private fun executeAccessibilityAcceptAndVerify(request: ActiveRideRequest) {
         cancelPendingVerification()
-        // Comply with Android Accessibility & third-party app boundaries: never simulate taps
-        // inside third-party ride apps. Open the official partner app for manual confirmation.
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
+        val offer = SupportedApps.parserFor(request.packageName)?.parseWindow(root, request.packageName)
+            ?: lastDetectedOffer?.takeIf { it.packageName.equals(request.packageName, ignoreCase = true) }
+        val clicked = if (offer != null) {
+            GesturePerformer.tapOfferAcceptButton(this, offer)
+        } else {
+            false
+        }
+        if (!clicked) {
+            RideDetectionEngine.transitionState(
+                request.requestId,
+                RideRequestState.AWAITING_CONFIRMATION,
+                "Could not tap Accept automatically; opening ${request.platformName} for manual confirmation."
+            )
+            RideAssistSpeechAndHapticManager.speak(
+                this,
+                "Opening ${request.platformName}. Please tap Accept."
+            )
+            try {
+                RideOfferLauncher.openOffer(this, request.packageName)
+            } catch (_: Exception) {
+                // Ignore launch failures
+            }
+            RideAssistForegroundService.refreshRunningOverlay()
+            return
+        }
+
         RideDetectionEngine.transitionState(
             request.requestId,
-            RideRequestState.AWAITING_CONFIRMATION,
-            "Opening ${request.platformName} for manual driver confirmation."
+            RideRequestState.ACCEPTING,
+            "Tapped Accept on ${request.platformName}; verifying outcome."
         )
-        RideAssistSpeechAndHapticManager.speak(
-            this,
-            "Opening ${request.platformName}. Please confirm the ride manually."
-        )
-        try {
-            RideOfferLauncher.openOffer(this, request.packageName)
-        } catch (_: Exception) {
-            // Ignore launch failures
-        }
+        RideAssistSpeechAndHapticManager.vibrate(this, HapticPattern.ELIGIBLE_RIDE)
+        RideAssistSpeechAndHapticManager.speak(this, "Accepting ride on ${request.platformName}.")
         RideAssistForegroundService.refreshRunningOverlay()
+
+        val verifyRunnable = Runnable {
+            pendingVerificationRunnable = null
+            val emergencyStopped = RideDetectionEngine.isEmergencyStopped() ||
+                RideAssistConfigStore.isEmergencyStopped(this)
+            val postSnapshot = inspectActiveWindow(request.packageName)
+            val evidence = PostClickScreenEvidence(
+                acceptButtonStillVisible = postSnapshot.acceptButtonVisible,
+                confirmationTextDetected = postSnapshot.confirmationTextDetected,
+                windowChangedOrDismissed = postSnapshot.packageName != request.packageName ||
+                    postSnapshot.screenType == ScreenInspectionType.PROTECTED_OR_EMPTY,
+                errorTextDetected = postSnapshot.errorTextDetected
+            )
+            val result = RideAcceptanceEngine.verifyAcceptanceOutcome(evidence, emergencyStopped)
+            RideDetectionEngine.transitionState(request.requestId, result.finalState, result.message)
+            RideAssistSpeechAndHapticManager.vibrate(
+                this,
+                if (result.verified) HapticPattern.ACCEPTED_VERIFIED else HapticPattern.REJECTED_OR_FAILED
+            )
+            RideAssistSpeechAndHapticManager.speak(this, result.message)
+            RideAssistForegroundService.refreshRunningOverlay()
+        }
+        pendingVerificationRunnable = verifyRunnable
+        mainHandler.postDelayed(verifyRunnable, VERIFY_DELAY_MS)
     }
 
     private fun cancelPendingVerification() {
@@ -387,6 +428,20 @@ class RideAssistAccessibilityService : AccessibilityService() {
         )
 
         val actualPkg = root.packageName?.toString()?.trim()?.ifEmpty { expectedPkg } ?: expectedPkg
+        val platformParser = SupportedApps.parserFor(actualPkg)
+        if (platformParser != null) {
+            val offer = platformParser.parseWindow(root, actualPkg)
+            lastDetectedOffer = offer
+            return ScreenInspectionSnapshot(
+                packageName = offer.packageName,
+                screenType = offer.screenType,
+                extractedLines = offer.extractedLines,
+                acceptNodeText = offer.acceptButtonLabel,
+                acceptButtonVisible = offer.acceptNode != null,
+                confirmationTextDetected = offer.confirmationTextDetected,
+                errorTextDetected = offer.errorTextDetected
+            )
+        }
         val lines = linkedSetOf<String>()
         var nodeCount = 0
         var hasCustomCanvasOrWebView = false
@@ -463,8 +518,7 @@ class RideAssistAccessibilityService : AccessibilityService() {
                 putDouble("detectedFareInr", req.fareInr)
                 putDouble("detectedFarePaise", req.farePaise.toDouble())
                 putString("currency", "INR")
-                putInt("score", req.score)
-                putString("classification", req.classification.wireValue)
+                putString("sourceType", "accessibility_window")
                 putBoolean("isEligible", req.isEligible)
                 putBoolean("shouldAlertDriver", req.isEligible)
                 putBoolean("hasAcceptAction", req.hasAcceptAction)

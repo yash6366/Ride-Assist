@@ -405,16 +405,16 @@ class RideAssistForegroundService : Service() {
         val bubble = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(dp(14), dp(10), dp(16), dp(10))
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(8), dp(14), dp(8))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             contentDescription = "RideAssist floating assistant button. Double tap to expand controls, or drag to reposition."
             background = GradientDrawable().apply {
-                cornerRadius = dp(28).toFloat()
+                cornerRadius = dp(24).toFloat()
                 setColor(Color.parseColor("#0B1A33"))
                 setStroke(dp(2), Color.parseColor("#10B981"))
             }
-            elevation = dp(8).toFloat()
+            elevation = dp(10).toFloat()
         }
 
         val dot = View(this).apply {
@@ -868,8 +868,8 @@ class RideAssistForegroundService : Service() {
         primaryActionsRow.addView(toggleButton)
         primaryActionsRow.addView(openRideBtn)
 
-        // Secondary Row: Open RideAssist Dashboard
-        val openDashboardBtn = makeActionButton("Open RideAssist Dashboard", "#1E293B", "#E2E8F0", "#334155") {
+        // Secondary Row: Open RideAssist
+        val openDashboardBtn = makeActionButton("Open RideAssist", "#1E293B", "#E2E8F0", "#334155") {
             val openMain = Intent(this@RideAssistForegroundService, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
@@ -881,7 +881,7 @@ class RideAssistForegroundService : Service() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(7)
+                topMargin = dp(8)
             }
         }
 
@@ -940,12 +940,8 @@ class RideAssistForegroundService : Service() {
 
         panel.addView(headerRow)
         panel.addView(fareCard)
-        panel.addView(smartMatchTv)
         panel.addView(alertBox)
-        panel.addView(confirmButton)
-        panel.addView(a11yRow)
         panel.addView(primaryActionsRow)
-        panel.addView(pauseButton)
         panel.addView(emergencyButton)
         panel.addView(openDashboardBtn)
 
@@ -956,16 +952,16 @@ class RideAssistForegroundService : Service() {
         statusBadge = statusTv
         fareRuleText = fareRuleTv
         routeText = routeTv
-        smartMatchText = smartMatchTv
-        pauseBtn = pauseButton
+        smartMatchText = null
+        pauseBtn = null
         alertCard = alertBox
         alertTitleText = alertTitleTv
         alertSubText = alertSubTv
         toggleBtn = toggleButton
         openRideAppBtn = openRideBtn
-        confirmAcceptBtn = confirmButton
-        readAloudBtn = readAloudButton
-        voiceConfirmBtn = voiceConfirmButton
+        confirmAcceptBtn = null
+        readAloudBtn = null
+        voiceConfirmBtn = null
         emergencyStopBtn = emergencyButton
         rootContainer = container
 
@@ -1066,26 +1062,28 @@ class RideAssistForegroundService : Service() {
         (bubbleDot?.background as? GradientDrawable)?.setColor(Color.parseColor(accentHex))
         (bubbleContainer?.background as? GradientDrawable)?.setStroke(dp(2), Color.parseColor(accentHex))
         val paused = RideAssistConfigStore.isAlertsSnoozed(this)
+        val autoAcceptOn = RideAssistConfigStore.isAutoAcceptAuthorized(this) &&
+            RideAssistAccessibilityService.isServiceConnected
         bubbleLabel?.text = when {
             emergency -> "STOPPED"
             active && paused -> "PAUSED"
-            active -> SmartMatchState.lastFareInr?.let { "₹${Math.round(it)}" } ?: "$op₹$minFare"
+            active && autoAcceptOn -> "AUTO • $op₹$minFare"
+            active -> "$op₹$minFare"
             else -> "OFF"
         }
         pauseBtn?.text = if (paused) "Resume alerts" else "Pause alerts (${RideAssistConfigStore.getAlertSnoozeMinutes(this)} min)"
-        val autoAcceptOn = RideAssistConfigStore.isAutoAcceptAuthorized(this)
-        val autoLine = when {
-            !autoAcceptOn -> "Auto-accept: OFF — you accept in the ride app"
-            SmartMatchState.lastAutoAcceptStatus == AutoAcceptStatus.ACCEPTED_VERIFIED -> "Auto-accept: last ride accepted (confirmed)"
-            AuthorizedPlatformBoundary.getCapabilityRegistry().none { AuthorizedPlatformBoundary.autoAcceptSupport(it.platformSlug) == "AUTHORIZED" } ->
-                "Auto-accept: ON, but no platform offers an authorized integration — accept manually"
-            else -> "Auto-accept: ON (authorized platforms only)"
+        val curReqForLine = curReq
+        smartMatchText?.text = if (curReqForLine != null && curReqForLine.isEligible) {
+            if (autoAcceptOn) {
+                "Last: ₹${Math.round(curReqForLine.fareInr)} ${curReqForLine.platformName} (Auto-Accept ON)"
+            } else {
+                "Last: ₹${Math.round(curReqForLine.fareInr)} ${curReqForLine.platformName} — accept it in the ride app"
+            }
+        } else if (autoAcceptOn) {
+            "Auto-Accept Tap Override ON — eligible rides tapped automatically."
+        } else {
+            "You review and accept each ride in the ride app."
         }
-        val lastLine = SmartMatchState.lastDecision?.let { d ->
-            val fare = SmartMatchState.lastFareInr?.let { "₹${Math.round(it)} " } ?: ""
-            "Last: $fare${SmartMatchState.lastPlatformName ?: ""} — ${d.name.replace('_', ' ')}: ${SmartMatchState.lastReason ?: ""}"
-        } ?: "Last: no offers yet"
-        smartMatchText?.text = "$autoLine\n$lastLine"
         bubbleContainer?.contentDescription = when {
             emergency -> "RideAssist emergency stopped. Double tap to expand and resume."
             active -> "RideAssist active, minimum fare $minFare rupees. Double tap to expand controls."

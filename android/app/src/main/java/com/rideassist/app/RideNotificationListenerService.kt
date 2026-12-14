@@ -177,22 +177,28 @@ class RideNotificationListenerService : NotificationListenerService() {
         val minFare = RideAssistConfigStore.getMinimumFare(this)
         val comparisonMethod = RideAssistConfigStore.getComparisonMethod(this)
         val delaySeconds = RideAssistConfigStore.getNotificationDelaySeconds(this)
-        val smartConfig = RideAssistConfigStore.buildSmartFilterConfig(this)
+        val locationFilterEnabled = RideAssistConfigStore.isLocationFilterEnabled(this)
+        val fromLocation = RideAssistConfigStore.getFromLocation(this)
+        val toLocation = RideAssistConfigStore.getToLocation(this)
 
-        val evaluated = RideAssistOpportunityEngine.evaluateOpportunity(
+        // Minimum-fare detection path: parse the notification, then compare against the driver's minimum fare.
+        val parsed = RideAssistFareParser.parseNotification(
             packageName = pkg,
             title = title,
             body = combinedBody,
             timestampMs = now,
-            config = smartConfig
+            locationFilterEnabled = locationFilterEnabled,
+            fromLocation = fromLocation,
+            toLocation = toLocation
         )
 
-        val fareInr = evaluated.detectedFareInr
-        val farePaise = evaluated.detectedFarePaise
-        if (fareInr == null || farePaise == null) {
-            RideAssistConfigStore.recordDiagnosticEvent(this, evaluated.parsingStatus, evaluated.platformSlug, now)
+        val fareInr = parsed.detectedFareInr
+        if (fareInr == null) {
+            RideAssistConfigStore.recordDiagnosticEvent(this, parsed.parsingStatus, parsed.platformSlug, now)
             return
         }
+        val farePaise = RideAssistFareParser.toPaise(fareInr)
+        val metrics = RideAssistFareParser.parserForPackage(pkg).extractMetrics(title, combinedBody)
 
         val detectionResult = RideDetectionEngine.processCandidate(
             packageName = pkg,
@@ -202,7 +208,11 @@ class RideNotificationListenerService : NotificationListenerService() {
             sourceKey = sbn.key,
             postTimeMs = sbn.postTime,
             nowMs = now,
-            config = smartConfig,
+            minimumFareInr = minFare,
+            comparisonMethod = comparisonMethod,
+            locationFilterEnabled = locationFilterEnabled,
+            fromLocation = fromLocation,
+            toLocation = toLocation,
             hasAcceptAction = false,
             acceptActionLabel = null,
             screenType = ScreenInspectionType.NOTIFICATION_ONLY
@@ -211,75 +221,50 @@ class RideNotificationListenerService : NotificationListenerService() {
             RideAssistConfigStore.recordDiagnosticEvent(
                 this,
                 ParsingStatus.DUPLICATE_NOTIFICATION,
-                evaluated.platformSlug,
+                parsed.platformSlug,
                 now
             )
             return
         }
         val fingerprint = detectionResult.request?.requestId ?: deduplicator.computeStableFingerprint(
-            platformSlug = evaluated.platformSlug,
+            platformSlug = parsed.platformSlug,
             farePaise = farePaise,
-            pickupLocation = evaluated.pickupLocation,
-            destinationLocation = evaluated.destinationLocation,
-            distanceKm = evaluated.distanceKm
+            pickupLocation = parsed.pickupLocation,
+            destinationLocation = parsed.destinationLocation,
+            distanceKm = metrics.tripDistanceKm
         )
 
-        RideAssistConfigStore.recordDiagnosticEvent(this, evaluated.parsingStatus, evaluated.platformSlug, now)
+        RideAssistConfigStore.recordDiagnosticEvent(this, parsed.parsingStatus, parsed.platformSlug, now)
 
-        val match = SmartMatchDecider.decide(evaluated, platformEnabled = true, detectedAtMs = sbn.postTime, nowMs = now)
-        // Only authorized integrations can accept; none exist today, so this resolves to
-        // UNSUPPORTED_FOR_AUTO_ACCEPT / DISABLED_BY_DRIVER and the driver accepts manually.
-        val autoAccept = AutoAcceptCoordinator.shared.attempt(
-            offerKey = fingerprint,
-            externalOfferId = null,
-            platformSlug = evaluated.platformSlug,
-            decision = match.decision,
-            autoAcceptEnabled = RideAssistConfigStore.isAutoAcceptAuthorized(this),
-            entitled = RideAssistConfigStore.hasValidEntitlement(this),
-            emergencyStopped = RideAssistConfigStore.isEmergencyStopped(this),
-            offerDeadlineMs = evaluated.offerExpiresInSec?.let { sbn.postTime + it * 1000L }
-        )
-        SmartMatchState.record(evaluated.platformName, fareInr, match, autoAccept, now)
         // Keep the ride app's own tap target so "Open offer" lands on this offer (driver still taps Accept).
-        if (match.decision != SmartMatchDecision.PLATFORM_UNSUPPORTED && match.decision != SmartMatchDecision.EXPIRED) {
-            RideOfferLauncher.remember(pkg, sbn.key ?: fingerprint, sbn.notification.contentIntent, now)
-        }
-        val finalEligible = evaluated.shouldAlertDriver && match.decision == SmartMatchDecision.MATCHED
+        RideOfferLauncher.remember(pkg, sbn.key ?: fingerprint, sbn.notification.contentIntent, now)
+        val finalEligible = detectionResult.request?.isEligible == true
 
         val eventPayload = Arguments.createMap().apply {
-            putString("platformSlug", evaluated.platformSlug)
-            putString("platformName", evaluated.platformName)
+            putString("platformSlug", parsed.platformSlug)
+            putString("platformName", parsed.platformName)
             putString("packageName", pkg)
+            putString("sourceType", "notification")
             putDouble("detectedFareInr", fareInr)
             putDouble("detectedFarePaise", farePaise.toDouble())
-            putString("currency", evaluated.currency)
+            putString("currency", parsed.currency)
             putInt("appliedMinimumFareInr", minFare)
             putString("appliedComparisonMethod", comparisonMethod)
-            putString("routeMatchStatus", evaluated.routeMatchStatus.wireValue)
-            putString("parsingStatus", evaluated.parsingStatus.wireValue)
-            putDouble("extractionConfidence", evaluated.extractionConfidence)
+            putString("routeMatchStatus", parsed.routeMatchStatus.wireValue)
+            putString("parsingStatus", parsed.parsingStatus.wireValue)
+            putDouble("extractionConfidence", parsed.extractionConfidence)
             putInt("notificationDelaySeconds", delaySeconds)
-            putInt("score", evaluated.score)
-            putString("classification", evaluated.classification.wireValue)
-            putString("algorithmVersion", evaluated.algorithmVersion)
-            putString("recommendation", evaluated.explanation.recommendation)
             putBoolean("isEligible", finalEligible)
             putBoolean("shouldAlertDriver", finalEligible)
-            if (evaluated.pickupLocation != null) putString("pickupInfo", evaluated.pickupLocation)
-            if (evaluated.destinationLocation != null) putString("dropInfo", evaluated.destinationLocation)
-            if (evaluated.distanceKm != null) putDouble("estimatedDistanceKm", evaluated.distanceKm)
-            if (evaluated.durationMin != null) putInt("estimatedDurationMin", evaluated.durationMin)
-            if (evaluated.farePerKmInr != null) putDouble("farePerKmInr", evaluated.farePerKmInr)
+            if (title != null) putString("rawTitle", title)
+            if (combinedBody != null) putString("rawBody", combinedBody)
+            if (parsed.pickupLocation != null) putString("pickupInfo", parsed.pickupLocation)
+            if (parsed.destinationLocation != null) putString("dropInfo", parsed.destinationLocation)
+            if (metrics.tripDistanceKm != null) putDouble("estimatedDistanceKm", metrics.tripDistanceKm)
+            if (metrics.tripDurationMin != null) putInt("estimatedDurationMin", metrics.tripDurationMin)
             putString("dedupeKey", fingerprint)
-            putString("receivedAt", evaluated.notificationTimestamp)
-            putString("matchDecision", match.decision.name)
-            putString("decisionReason", match.reason.take(200))
-            putString("autoAcceptStatus", autoAccept.status.name)
-            if (evaluated.rideCategory != null) putString("rideCategory", evaluated.rideCategory)
-            if (evaluated.pickupDistanceKm != null) putDouble("pickupDistanceKm", evaluated.pickupDistanceKm)
-            if (evaluated.offerExpiresInSec != null) putInt("offerExpiresInSec", evaluated.offerExpiresInSec)
-            if (evaluated.pickupEtaMin != null) putInt("pickupEtaMin", evaluated.pickupEtaMin)
-            if (evaluated.estimatedEarningsPerHourInr != null) putDouble("estimatedEarningsPerHourInr", evaluated.estimatedEarningsPerHourInr)
+            putString("notificationTimestamp", parsed.notificationTimestamp)
+            putString("receivedAt", parsed.notificationTimestamp)
         }
         RideAssistEventBus.emit("RideAssistNotificationDetected", eventPayload)
 
@@ -302,11 +287,11 @@ class RideNotificationListenerService : NotificationListenerService() {
 
                 val deliveryResult = RideAssistAlertNotifier.postEligibleRideAlert(
                     context = this,
-                    platformName = evaluated.platformName,
+                    platformName = parsed.platformName,
                     packageName = pkg,
                     fareInr = fareInr,
-                    pickupInfo = evaluated.pickupLocation,
-                    dropInfo = evaluated.destinationLocation
+                    pickupInfo = parsed.pickupLocation,
+                    dropInfo = parsed.destinationLocation
                 )
 
                 if (deliveryResult == "delivered") {
@@ -317,11 +302,11 @@ class RideNotificationListenerService : NotificationListenerService() {
                         RideAssistSpeechAndHapticManager.speak(this, spoken)
                     }
                     RideAssistForegroundService.dispatchAlertToRunningOverlay(
-                        platformName = evaluated.platformName,
+                        platformName = parsed.platformName,
                         packageName = pkg,
                         fareInr = fareInr,
-                        pickupInfo = evaluated.pickupLocation,
-                        dropInfo = evaluated.destinationLocation
+                        pickupInfo = parsed.pickupLocation,
+                        dropInfo = parsed.destinationLocation
                     )
                 }
             }

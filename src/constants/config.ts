@@ -72,6 +72,13 @@ export const SUPPORTED_PLATFORM_CATALOG = [
   },
 ] as const;
 
+/**
+ * Beta release flag: when true, all RideAssist features are unlocked for free until the next update
+ * while keeping all subscription & entitlement code intact. Set to false in the next release to
+ * re-enable subscription gating.
+ */
+export const FREE_BETA_MODE = true;
+
 export const DEFAULT_API_BASE_URL = 'https://ride-assist-dz9a.onrender.com/api/v1';
 
 /**

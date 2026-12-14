@@ -113,44 +113,13 @@ export interface SubscriptionHistoryItem {
   createdAt: string;
 }
 
-export type OpportunityClassification =
-  | 'STRONG_MATCH'
-  | 'GOOD_MATCH'
-  | 'LOW_MATCH'
-  | 'REJECTED'
-  | 'NEEDS_REVIEW'
-  | 'INCOMPLETE_DATA'
-  | 'DUPLICATE';
-
-export interface ScoringWeights {
-  fareWeight: number;
-  routeWeight: number;
-  confidenceWeight: number;
-  detailWeight: number;
-}
-
 export interface RidePreferences {
   minimumFareInr: number;
-  maximumFareInr?: number | null;
   fareComparisonMethod: FareComparisonMethod;
   notificationDelaySeconds: number;
   locationFilterEnabled: boolean;
   fromLocation: string | null;
   toLocation: string | null;
-  minimumFarePerKmInr?: number | null;
-  maxDistanceKm?: number | null;
-  maxPickupDistanceKm?: number | null;
-  /** Smart Match: minimum trip distance (km). */
-  minTripDistanceKm?: number | null;
-  /** Smart Match: minimum estimated earnings per hour (₹). */
-  minEarningsPerHourInr?: number | null;
-  /** Smart Match: canonical categories (see RIDE_CATEGORIES). Empty = any. */
-  preferredRideCategories?: RideCategory[];
-  /** Smart Auto-Accept switch. Acts only through authorized platform integrations (none exist today). */
-  autoAcceptEnabled?: boolean;
-  maxDurationMin?: number | null;
-  minimumOpportunityScore?: number;
-  scoringWeights?: ScoringWeights;
   filterConfigured: boolean;
   assistantActive: boolean;
   floatingOverlayEnabled: boolean;
@@ -165,36 +134,6 @@ export interface RidePreferences {
   diagnosticModeEnabled?: boolean;
   themeMode: ThemeMode;
   updatedAt?: string;
-}
-
-export type OpportunityDriverStatus =
-  | 'DETECTED'
-  | 'MATCHED'
-  | 'ALERTED'
-  | 'VIEWED'
-  | 'DISMISSED'
-  | 'SNOOZED'
-  | 'OPENED_PARTNER_APP'
-  | 'ACCEPTED_CONFIRMED'
-  | 'REJECTED_CONFIRMED'
-  | 'OUTCOME_UNKNOWN';
-
-export type OpportunityDriverAction =
-  | 'view'
-  | 'open_partner_app'
-  | 'dismiss'
-  | 'snooze'
-  | 'confirm_accepted'
-  | 'confirm_rejected'
-  | 'mark_outcome_unknown';
-
-export interface OpportunityDecisionEvent {
-  id: string;
-  previousStatus: string;
-  newStatus: OpportunityDriverStatus;
-  actionSource: string;
-  notes: string | null;
-  createdAt: string;
 }
 
 export interface PlatformCapability {
@@ -249,20 +188,6 @@ export interface RideOpportunityEvent {
   appliedComparisonMethod?: FareComparisonMethod;
   routeMatchStatus?: RouteMatchStatus;
   parsingStatus?: string;
-  extractionConfidence?: number;
-  score?: number;
-  classification?: OpportunityClassification;
-  algorithmVersion?: string;
-  recommendation?: string;
-  explanation?: {
-    fareScore?: number;
-    routeScore?: number;
-    confidenceScore?: number;
-    detailScore?: number;
-    recommendation?: string;
-    reasons?: string[];
-    missingFields?: string[];
-  };
   isEligible: boolean;
   shouldAlertDriver?: boolean;
   pickupInfo?: string | null;
@@ -271,91 +196,8 @@ export interface RideOpportunityEvent {
   rawBody?: string | null;
   estimatedDistanceKm?: number | null;
   estimatedDurationMin?: number | null;
-  farePerKmInr?: number | null;
   dedupeKey?: string;
   receivedAt: string;
-  matchDecision?: SmartMatchDecision;
-  decisionReason?: string;
-  autoAcceptStatus?: string;
-  rideCategory?: RideCategory;
-  pickupDistanceKm?: number;
-  offerExpiresInSec?: number;
-  pickupEtaMin?: number;
-  /** fare ÷ (pickup ETA + trip time); only present when both times were shown. */
-  estimatedEarningsPerHourInr?: number;
-}
-
-export const RIDE_CATEGORIES = ['auto', 'bike', 'mini', 'sedan', 'suv', 'parcel', 'rental', 'intercity'] as const;
-export type RideCategory = (typeof RIDE_CATEGORIES)[number];
-export type SmartMatchDecision = 'MATCHED' | 'NOT_MATCHED' | 'INSUFFICIENT_DATA' | 'EXPIRED' | 'PLATFORM_UNSUPPORTED';
-
-export interface RideOpportunityItem {
-  id: string;
-  activityId: string | null;
-  platformSlug: string;
-  platformName: string;
-  detectedFarePaise: number;
-  detectedFareInr: number;
-  currency: string;
-  pickupLocation: string | null;
-  destinationLocation: string | null;
-  distanceKm: number | null;
-  durationMin: number | null;
-  farePerKmInr: number | null;
-  extractionConfidence: number;
-  parsingStatus: string;
-  routeMatchStatus: RouteMatchStatus;
-  score: number;
-  classification: OpportunityClassification;
-  isEligible: boolean;
-  processingStatus: string;
-  driverStatus?: OpportunityDriverStatus;
-  openedPartnerAppAt?: string | null;
-  outcomeConfirmedAt?: string | null;
-  outcomeSource?: string | null;
-  algorithmVersion: string;
-  explanation: {
-    fareScore?: number;
-    routeScore?: number;
-    confidenceScore?: number;
-    detailScore?: number;
-    recommendation?: string;
-    reasons?: string[];
-    missingFields?: string[];
-  };
-  notificationTimestamp: string;
-  detectedAt: string;
-  decisionHistory?: OpportunityDecisionEvent[];
-}
-
-export interface OpportunityAnalytics {
-  algorithmVersion: string;
-  totalDetected: number;
-  eligibleCount: number;
-  rejectedCount: number;
-  strongMatches: number;
-  goodMatches: number;
-  lowMatches: number;
-  needsReviewCount: number;
-  incompleteDataCount: number;
-  averageFareInr: number;
-  averageScore: number;
-  scoreDistribution: {
-    '0_39': number;
-    '40_59': number;
-    '60_79': number;
-    '80_100': number;
-  };
-  byPlatform: Array<{
-    platformSlug: string;
-    platformName: string;
-    total: number;
-    eligible: number;
-    strongMatches: number;
-    averageFareInr: number;
-    averageScore: number;
-  }>;
-  outcomeDisclaimer: string;
 }
 
 export interface RideActivityItem {
@@ -454,6 +296,10 @@ export interface AndroidPermissionStatus {
   overlayPermissionGranted: boolean;
   notificationListenerGranted: boolean;
   notificationListenerConnected?: boolean;
+  accessibilityServiceGranted?: boolean;
+  accessibilityServiceConnected?: boolean;
+  accessibilityConsentAccepted?: boolean;
+  autoAcceptAuthorized?: boolean;
   postNotificationsGranted: boolean;
   locationPermissionGranted?: boolean;
   floatingServiceRunning: boolean;

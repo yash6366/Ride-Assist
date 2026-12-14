@@ -87,9 +87,7 @@ export const FloatingAssistantScreen: React.FC<Props> = ({ navigation }) => {
         </View>
         <Text style={[typography.h2, { color: '#FFFFFF' }]}>Quick Control Over Every App</Text>
         <Text style={[typography.body, { color: '#CBD5E1' }]}>
-          When you explicitly grant Android&apos;s &ldquo;Display over other apps&rdquo; permission,
-          RideAssist runs a compliant foreground service with a draggable bubble and compact ride
-          alert panel.
+          Shows a draggable bubble and compact ride alert panel over Uber, Ola, Rapido, and Namma Yatri.
         </Text>
       </Card>
 

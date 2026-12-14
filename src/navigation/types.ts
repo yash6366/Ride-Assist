@@ -13,7 +13,6 @@ export type RootStackParamList = {
   FloatingAssistant: undefined;
   PlatformManagement: undefined;
   RideActivity: undefined;
-  OpportunityDetail: { opportunityId: string };
   Analytics: undefined;
   SubscriptionPlans: undefined;
   /** Enter the 6-digit code bought on the RideAssist website */
@@ -32,6 +31,7 @@ export type RootStackParamList = {
 
 export type MainTabParamList = {
   HomeTab: undefined;
+  AssistantTab: undefined;
   SubscriptionTab: undefined;
   ProfileTab: undefined;
 };

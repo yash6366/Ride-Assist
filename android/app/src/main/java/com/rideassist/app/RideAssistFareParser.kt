@@ -417,42 +417,6 @@ object RideAssistFareParser {
     }
 
     /** Removes earnings/wallet/incentive lines from accessibility screen text so they are never read as a fare. */
-    /**
-     * Canonical ride categories. Matching is on platform wording (synthetic until real captures exist), most
-     * specific first so "Prime SUV" is an SUV and "Bike Taxi" a bike.
-     */
-    private val RIDE_CATEGORY_RULES: List<Pair<String, Regex>> = listOf(
-        "parcel" to Regex("""\b(?:parcel|delivery|courier|send\s+package)\b""", RegexOption.IGNORE_CASE),
-        "rental" to Regex("""\b(?:rentals?|hourly)\b""", RegexOption.IGNORE_CASE),
-        "intercity" to Regex("""\b(?:intercity|outstation)\b""", RegexOption.IGNORE_CASE),
-        "suv" to Regex("""\b(?:prime\s+suv|suv|uber\s*xl|xl|innova|ertiga)\b""", RegexOption.IGNORE_CASE),
-        "auto" to Regex("""\b(?:auto(?:\s*rickshaw)?|uber\s*auto|e-?rickshaw)\b(?![-\s]*accept)""", RegexOption.IGNORE_CASE),
-        "bike" to Regex("""\b(?:bike(?:\s*taxi)?|moto|two[-\s]?wheeler|uber\s*moto)\b""", RegexOption.IGNORE_CASE),
-        "sedan" to Regex("""\b(?:prime(?:\s+sedan)?|sedan|premier|cab\s+premium|dzire)\b""", RegexOption.IGNORE_CASE),
-        "mini" to Regex("""\b(?:mini|uber\s*go|uberx|hatchback|cab\s+economy|economy|non\s*ac\s*taxi)\b""", RegexOption.IGNORE_CASE),
-    )
-
-    val RIDE_CATEGORIES: List<String> = RIDE_CATEGORY_RULES.map { it.first }
-
-    /** Returns a canonical category or null when the text names none (never guessed). */
-    fun extractRideCategory(title: String?, body: String?): String? {
-        val text = "${title.orEmpty()} ${body.orEmpty()}"
-        if (text.isBlank()) return null
-        return RIDE_CATEGORY_RULES.firstOrNull { it.second.containsMatchIn(text) }?.first
-    }
-
-    private val OFFER_EXPIRY_REGEX = Regex(
-        """\b(?:accept\s+(?:with)?in|expires?\s+in|respond\s+(?:with)?in|valid\s+for|ends?\s+in)\s*(\d{1,3})\s*(?:s|sec|secs|seconds?)\b|(?<![\d.])(\d{1,3})\s*(?:s|sec|secs|seconds?)\s+(?:left|remaining|to\s+accept)\b""",
-        RegexOption.IGNORE_CASE
-    )
-
-    /** Seconds the offer remains open, only when the text states it explicitly ("Accept in 12 sec"). */
-    fun extractOfferExpirySeconds(title: String?, body: String?): Int? {
-        val m = OFFER_EXPIRY_REGEX.find("${title.orEmpty()} ${body.orEmpty()}") ?: return null
-        val v = (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull() ?: return null
-        return v.takeIf { it in 1..600 }
-    }
-
     fun sanitizeScreenLines(lines: List<String>): List<String> =
         lines.filter { line -> !SCREEN_NOISE_LINE_REGEX.containsMatchIn(line) && !NON_RIDE_REGEX.containsMatchIn(line) }
 

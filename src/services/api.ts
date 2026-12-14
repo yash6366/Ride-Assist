@@ -7,12 +7,10 @@ import {
   DriverAnalytics,
   DriverProfile,
   DriverVehicle,
-  OpportunityAnalytics,
   PaymentHistoryItem,
   PlatformCapability,
   RideActivityItem,
   RideOpportunityEvent,
-  RideOpportunityItem,
   RidePreferences,
   SubscriptionHistoryItem,
   SubscriptionPlan,
@@ -21,8 +19,6 @@ import {
   UserSubscription,
   VehicleStatus,
   VehicleType,
-  RideCategory,
-  SmartMatchDecision,
 } from '../types';
 
 export class ApiError extends Error {
@@ -157,18 +153,26 @@ async function request<T>(
   }
 
   let response: Response;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
   try {
     response = await fetch(`${cachedBaseUrl}${path}`, {
       method: options.method ?? 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     throw new ApiError(
-      'Unable to reach RideAssist server. Check your internet connection or API URL in Settings.',
+      isAbort
+        ? 'RideAssist server took too long to respond. Please check your connection and try again.'
+        : 'Unable to reach RideAssist server. Check your internet connection or API URL in Settings.',
       0,
-      'NETWORK_ERROR'
+      isAbort ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR'
     );
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (response.status === 401 && options.auth !== false && !retried) {
@@ -324,13 +328,6 @@ export const rideAssistApi = {
     estimatedDurationMin?: number;
     notificationTimestamp?: string;
     dedupeKey?: string;
-    matchDecision?: SmartMatchDecision;
-    decisionReason?: string;
-    autoAcceptStatus?: string;
-    rideCategory?: RideCategory;
-    pickupDistanceKm?: number;
-    offerExpiresInSec?: number;
-    pickupEtaMin?: number;
   }) {
     return request<RideOpportunityEvent>('/rides/notifications', {
       method: 'POST',
@@ -382,83 +379,6 @@ export const rideAssistApi = {
     return request<DriverAnalytics>('/rides/analytics');
   },
 
-  getOpportunities(params?: {
-    platform?: string;
-    classification?: string;
-    driverStatus?: string;
-    fromDate?: string;
-    toDate?: string;
-    minFare?: number;
-    maxFare?: number;
-    minScore?: number;
-    maxScore?: number;
-    sortBy?: 'detected_at' | 'score';
-    page?: number;
-    limit?: number;
-  }) {
-    const query = new URLSearchParams();
-    if (params?.platform) query.append('platform', params.platform);
-    if (params?.classification) query.append('classification', params.classification);
-    if (params?.driverStatus) query.append('driverStatus', params.driverStatus);
-    if (params?.fromDate) query.append('fromDate', params.fromDate);
-    if (params?.toDate) query.append('toDate', params.toDate);
-    if (params?.minFare !== undefined) query.append('minFare', String(params.minFare));
-    if (params?.maxFare !== undefined) query.append('maxFare', String(params.maxFare));
-    if (params?.minScore !== undefined) query.append('minScore', String(params.minScore));
-    if (params?.maxScore !== undefined) query.append('maxScore', String(params.maxScore));
-    if (params?.sortBy) query.append('sortBy', params.sortBy);
-    if (params?.page) query.append('page', String(params.page));
-    if (params?.limit) query.append('limit', String(params.limit));
-    const qs = query.toString();
-    return request<{
-      items: RideOpportunityItem[];
-      pagination: { page: number; limit: number; total: number; hasMore: boolean };
-    }>(`/rides/opportunities${qs ? `?${qs}` : ''}`);
-  },
-
-  getOpportunityDetail(opportunityId: string) {
-    return request<RideOpportunityItem>(`/rides/opportunities/${opportunityId}`);
-  },
-
-  applyOpportunityDecision(
-    opportunityId: string,
-    payload: {
-      action:
-        | 'view'
-        | 'open_partner_app'
-        | 'dismiss'
-        | 'snooze'
-        | 'confirm_accepted'
-        | 'confirm_rejected'
-        | 'mark_outcome_unknown';
-      snoozeMinutes?: number;
-      notes?: string;
-    }
-  ) {
-    return request<RideOpportunityItem>(`/rides/opportunities/${opportunityId}/decision`, {
-      method: 'POST',
-      body: payload,
-    });
-  },
-
-  getSimilarOpportunities(opportunityId: string) {
-    return request<{
-      referenceOpportunityId: string;
-      items: Array<{
-        id: string;
-        platformSlug: string;
-        platformName: string;
-        detectedFareInr: number;
-        pickupLocation: string | null;
-        destinationLocation: string | null;
-        score: number;
-        classification: string;
-        driverStatus: string;
-        detectedAt: string;
-      }>;
-    }>(`/rides/opportunities/${opportunityId}/similar`);
-  },
-
   snoozeAlerts(minutes: number) {
     return request<RidePreferences>('/rides/alerts/snooze', {
       method: 'POST',
@@ -474,21 +394,6 @@ export const rideAssistApi = {
 
   getOperationalDiagnosticsExport() {
     return request<Record<string, unknown>>('/rides/diagnostics/export');
-  },
-
-  getOpportunityAnalytics() {
-    return request<OpportunityAnalytics>('/rides/opportunities/analytics');
-  },
-
-  getSmartDiagnostics() {
-    return request<{
-      algorithmVersion: string;
-      totalEvaluated: number;
-      byClassification: Record<string, number>;
-      byParsingStatus: Record<string, number>;
-      authorizedAutoAcceptanceAvailable: boolean;
-      safetyDisclosure: string;
-    }>('/rides/diagnostics');
   },
 
   getSubscriptionPlans() {

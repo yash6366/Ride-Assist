@@ -7,7 +7,6 @@ import {
   Badge,
   Card,
   EmptyState,
-  InfoBanner,
   PrimaryButton,
   ScreenContainer,
   ScreenHeader,
@@ -46,14 +45,8 @@ export const PlatformManagementScreen: React.FC = () => {
     <ScreenContainer>
       <ScreenHeader
         title="Ride Platforms"
-        subtitle="Manage companion notification monitoring per app"
+        subtitle="Select which driver apps RideAssist monitors"
         onBack={navigation.canGoBack() ? () => navigation.goBack() : undefined}
-      />
-
-      <InfoBanner
-        title="Companion Mode Disclosure"
-        description="RideAssist has no official dispatch API integration with Uber, Rapido, Namma Yatri, Ola, or inDrive. Monitoring relies strictly on Android Notification Access that you grant, and live third-party notification formats require physical-device verification."
-        tone="info"
       />
 
       {!androidPermissions.notificationListenerGranted ? (

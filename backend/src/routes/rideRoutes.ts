@@ -9,7 +9,6 @@ import { validateBody } from '../middleware/validate';
 import {
   ingestRideBatchSchema,
   ingestRideNotificationSchema,
-  opportunityDecisionSchema,
   recordDeliveryDiagnosticSchema,
   snoozeAlertsSchema,
   updatePlatformPreferenceSchema,
@@ -60,16 +59,6 @@ router.patch(
   rideController.updateActivityStatus
 );
 router.get('/analytics', requireActiveSubscription, rideController.getAnalytics);
-router.get('/opportunities', requireActiveSubscription, rideController.listOpportunities);
-router.get('/opportunities/analytics', requireActiveSubscription, rideController.getOpportunityAnalytics);
-router.get('/opportunities/:opportunityId', requireActiveSubscription, rideController.getOpportunityDetail);
-router.get('/opportunities/:opportunityId/similar', requireActiveSubscription, rideController.getSimilarOpportunities);
-router.post(
-  '/opportunities/:opportunityId/decision',
-  requireActiveSubscription,
-  validateBody(opportunityDecisionSchema),
-  rideController.applyOpportunityDecision
-);
 router.post(
   '/alerts/snooze',
   requireActiveSubscription,
@@ -82,7 +71,6 @@ router.post(
   validateBody(recordDeliveryDiagnosticSchema),
   rideController.recordDeliveryDiagnostic
 );
-router.get('/diagnostics', rideController.getDiagnostics);
 router.get('/diagnostics/export', rideController.exportOperationalDiagnostics);
 
 export default router;

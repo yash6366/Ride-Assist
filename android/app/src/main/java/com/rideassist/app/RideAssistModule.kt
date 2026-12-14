@@ -149,10 +149,6 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
                     .filter { AuthorizedPlatformBoundary.autoAcceptSupport(it.platformSlug) == "AUTHORIZED" }
                     .forEach { pushString(it.platformSlug) }
             })
-            SmartMatchState.lastDecision?.let { putString("lastMatchDecision", it.name) }
-            SmartMatchState.lastReason?.let { putString("lastMatchReason", it) }
-            SmartMatchState.lastAutoAcceptStatus?.let { putString("lastAutoAcceptStatus", it.name) }
-            SmartMatchState.lastFareInr?.let { putDouble("lastDetectedFareInr", it) }
             putBoolean("voiceAnnouncementsEnabled", RideAssistConfigStore.isVoiceAnnouncementsEnabled(reactContext))
             putBoolean("voiceConfirmationEnabled", RideAssistConfigStore.isVoiceConfirmationEnabled(reactContext))
             putBoolean("accessibilityConsentAccepted", RideAssistConfigStore.isAccessibilityConsentAccepted(reactContext))
@@ -417,6 +413,19 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setAccessibilityConsentAccepted(accepted: Boolean, promise: Promise) {
+        RideAssistConfigStore.setAccessibilityConsentAccepted(reactContext, accepted)
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun setAutoAcceptAuthorized(authorized: Boolean, promise: Promise) {
+        RideAssistConfigStore.setAutoAcceptAuthorized(reactContext, authorized)
+        RideAssistForegroundService.refreshRunningOverlay()
+        promise.resolve(true)
+    }
+
+    @ReactMethod
     fun requestAudioPermission(promise: Promise) {
         if (RideAssistVoiceConfirmationManager.hasAudioPermission(reactContext)) {
             promise.resolve(true)
@@ -529,43 +538,6 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun syncAssistantConfig(config: ReadableMap, promise: Promise) {
         val minFare = if (config.hasKey("minimumFareInr")) config.getInt("minimumFareInr") else 300
-        val maxFare = if (config.hasKey("maximumFareInr") && !config.isNull("maximumFareInr")) {
-            config.getInt("maximumFareInr").takeIf { it > 0 }
-        } else null
-        val minFarePerKm = if (config.hasKey("minimumFarePerKmInr") && !config.isNull("minimumFarePerKmInr")) {
-            config.getDouble("minimumFarePerKmInr").takeIf { it > 0.0 }
-        } else null
-        val maxDistanceKm = if (config.hasKey("maxDistanceKm") && !config.isNull("maxDistanceKm")) {
-            config.getDouble("maxDistanceKm").takeIf { it > 0.0 }
-        } else null
-        val maxPickupDistanceKm = if (config.hasKey("maxPickupDistanceKm") && !config.isNull("maxPickupDistanceKm")) {
-            config.getDouble("maxPickupDistanceKm").takeIf { it > 0.0 }
-        } else null
-        RideAssistConfigStore.setMaxPickupDistanceKm(reactContext, maxPickupDistanceKm)
-        if (config.hasKey("minTripDistanceKm")) {
-            RideAssistConfigStore.setMinTripDistanceKm(
-                reactContext,
-                if (config.isNull("minTripDistanceKm")) null else config.getDouble("minTripDistanceKm")
-            )
-        }
-        if (config.hasKey("minEarningsPerHourInr")) {
-            RideAssistConfigStore.setMinEarningsPerHour(
-                reactContext,
-                if (config.isNull("minEarningsPerHourInr")) null else config.getDouble("minEarningsPerHourInr")
-            )
-        }
-        if (config.hasKey("preferredRideCategories")) {
-            val arr = if (config.isNull("preferredRideCategories")) null else config.getArray("preferredRideCategories")
-            val cats = mutableListOf<String>()
-            if (arr != null) for (i in 0 until arr.size()) arr.getString(i)?.let { cats.add(it) }
-            RideAssistConfigStore.setPreferredRideCategories(reactContext, cats)
-        }
-        val maxDurationMin = if (config.hasKey("maxDurationMin") && !config.isNull("maxDurationMin")) {
-            config.getInt("maxDurationMin").takeIf { it > 0 }
-        } else null
-        val minOppScore = if (config.hasKey("minimumOpportunityScore") && !config.isNull("minimumOpportunityScore")) {
-            config.getInt("minimumOpportunityScore").coerceIn(0, 100)
-        } else 0
         val comparisonMethod = if (config.hasKey("fareComparisonMethod") && !config.isNull("fareComparisonMethod")) {
             config.getString("fareComparisonMethod") ?: "gte"
         } else {
@@ -652,11 +624,6 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             enabledPackages = packages,
             soundAlertsEnabled = sound,
             vibrationAlertsEnabled = vibration,
-            maximumFareInr = maxFare,
-            minimumFarePerKmInr = minFarePerKm,
-            maxDistanceKm = maxDistanceKm,
-            maxDurationMin = maxDurationMin,
-            minimumOpportunityScore = minOppScore,
             quietHoursEnabled = quietHoursEnabled,
             quietHoursStart = quietHoursStart,
             quietHoursEnd = quietHoursEnd,

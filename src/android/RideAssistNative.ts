@@ -42,20 +42,11 @@ interface RideAssistNativeModuleSpec {
   getCurrentLocationName(): Promise<string>;
   syncAssistantConfig(config: {
     minimumFareInr: number;
-    maximumFareInr?: number | null;
     fareComparisonMethod: 'gte' | 'gt' | 'eq';
     notificationDelaySeconds: number;
     locationFilterEnabled: boolean;
     fromLocation: string | null;
     toLocation: string | null;
-    minimumFarePerKmInr?: number | null;
-    maxDistanceKm?: number | null;
-    maxPickupDistanceKm?: number | null;
-    minTripDistanceKm?: number | null;
-    minEarningsPerHourInr?: number | null;
-    preferredRideCategories?: string[];
-    maxDurationMin?: number | null;
-    minimumOpportunityScore?: number;
     filterConfigured: boolean;
     assistantActive: boolean;
     floatingOverlayEnabled: boolean;
@@ -68,12 +59,13 @@ interface RideAssistNativeModuleSpec {
     alertSnoozeMinutes?: number;
     lockscreenPrivacyMode?: boolean;
     diagnosticModeEnabled?: boolean;
-    autoAcceptAuthorized?: boolean;
     voiceAnnouncementsEnabled?: boolean;
     voiceConfirmationEnabled?: boolean;
     accessibilityConsentAccepted?: boolean;
   }): Promise<boolean>;
   openAccessibilitySettings?(): Promise<boolean>;
+  setAccessibilityConsentAccepted?(accepted: boolean): Promise<boolean>;
+  setAutoAcceptAuthorized?(authorized: boolean): Promise<boolean>;
   requestAudioPermission?(): Promise<boolean>;
   triggerEmergencyStop?(): Promise<boolean>;
   clearEmergencyStop?(): Promise<boolean>;
@@ -241,20 +233,11 @@ export const RideAssistNative = {
 
   async syncAssistantConfig(config: {
     minimumFareInr: number;
-    maximumFareInr?: number | null;
     fareComparisonMethod: 'gte' | 'gt' | 'eq';
     notificationDelaySeconds: number;
     locationFilterEnabled: boolean;
     fromLocation: string | null;
     toLocation: string | null;
-    minimumFarePerKmInr?: number | null;
-    maxDistanceKm?: number | null;
-    maxPickupDistanceKm?: number | null;
-    minTripDistanceKm?: number | null;
-    minEarningsPerHourInr?: number | null;
-    preferredRideCategories?: string[];
-    maxDurationMin?: number | null;
-    minimumOpportunityScore?: number;
     filterConfigured: boolean;
     assistantActive: boolean;
     floatingOverlayEnabled: boolean;
@@ -267,7 +250,6 @@ export const RideAssistNative = {
     alertSnoozeMinutes?: number;
     lockscreenPrivacyMode?: boolean;
     diagnosticModeEnabled?: boolean;
-    autoAcceptAuthorized?: boolean;
     voiceAnnouncementsEnabled?: boolean;
     voiceConfirmationEnabled?: boolean;
     accessibilityConsentAccepted?: boolean;
@@ -279,6 +261,16 @@ export const RideAssistNative = {
   async openAccessibilitySettings(): Promise<boolean> {
     if (!nativeModule || !nativeModule.openAccessibilitySettings) return false;
     return nativeModule.openAccessibilitySettings();
+  },
+
+  async setAccessibilityConsentAccepted(accepted: boolean): Promise<boolean> {
+    if (!nativeModule || !nativeModule.setAccessibilityConsentAccepted) return false;
+    return nativeModule.setAccessibilityConsentAccepted(accepted);
+  },
+
+  async setAutoAcceptAuthorized(authorized: boolean): Promise<boolean> {
+    if (!nativeModule || !nativeModule.setAutoAcceptAuthorized) return false;
+    return nativeModule.setAutoAcceptAuthorized(authorized);
   },
 
   async requestAudioPermission(): Promise<boolean> {

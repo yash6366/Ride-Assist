@@ -124,15 +124,6 @@ export const PlatformsPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-navy-950">
-                    <span className="text-slate-500">Auto-Accept</span>
-                    <span
-                      className={`font-semibold ${p.autoAcceptSupport === 'AUTHORIZED' ? 'text-emerald-600' : 'text-amber-600'}`}
-                    >
-                      {p.autoAcceptSupport === 'AUTHORIZED' ? 'Authorized integration' : 'Unsupported for auto-accept'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-navy-950">
                     <span className="text-slate-500">Notification Format</span>
                     {p.notificationFormatVerified ? (
                       <span className="inline-flex items-center gap-1 font-semibold text-emerald-600">

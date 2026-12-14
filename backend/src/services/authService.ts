@@ -1197,13 +1197,6 @@ export async function deleteDriverAccount(userId: string) {
     );
 
     await client.query(
-      `UPDATE ride_opportunities
-       SET pickup_area = NULL, destination_area = NULL
-       WHERE user_id = $1`,
-      [userId]
-    );
-
-    await client.query(
       `UPDATE ride_notifications
        SET pickup_info = NULL, drop_info = NULL, raw_title = NULL
        WHERE user_id = $1`,
@@ -1214,11 +1207,6 @@ export async function deleteDriverAccount(userId: string) {
       `UPDATE ride_activity
        SET pickup_info = NULL, drop_info = NULL
        WHERE user_id = $1`,
-      [userId]
-    );
-
-    await client.query(
-      `DELETE FROM opportunity_decision_events WHERE user_id = $1`,
       [userId]
     );
 

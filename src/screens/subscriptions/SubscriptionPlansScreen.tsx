@@ -19,7 +19,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
 import { useCountdown } from '../../hooks/useCountdown';
 import { rideAssistApi } from '../../services/api';
-import { SUBSCRIPTION_WEBSITE_URL } from '../../constants/config';
+import { FREE_BETA_MODE, SUBSCRIPTION_WEBSITE_URL } from '../../constants/config';
 import { formatCountdown, formatShortDate } from '../../utils/fareFilter';
 import { spacing, typography } from '../../theme/theme';
 
@@ -128,6 +128,14 @@ export const SubscriptionPlansScreen: React.FC = () => {
           </TouchableOpacity>
         }
       />
+
+      {FREE_BETA_MODE ? (
+        <InfoBanner
+          tone="success"
+          title="Beta Version — Free Access Active"
+          description="All RideAssist features are unlocked for free in this Beta release until the next update. Subscription plans below are preserved for our upcoming release."
+        />
+      ) : null}
 
       {showCurrentPlan ? (
         <Card darkNavy style={{ gap: spacing.sm }}>

@@ -172,7 +172,7 @@ object AuthorizedPlatformBoundary {
 
     /** "AUTHORIZED" or "UNSUPPORTED_FOR_AUTO_ACCEPT" — shown on the overlay and in the platform list. */
     fun autoAcceptSupport(platformSlug: String): String =
-        if (authorizedAdapterFor(platformSlug) != null) "AUTHORIZED" else AutoAcceptStatus.UNSUPPORTED_FOR_AUTO_ACCEPT.name
+        if (authorizedAdapterFor(platformSlug) != null) "AUTHORIZED" else "UNSUPPORTED_FOR_AUTO_ACCEPT"
 
     internal fun clearAuthorizedAdaptersForTests() = authorizedAdapters.clear()
 

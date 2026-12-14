@@ -55,6 +55,8 @@ android {
         buildConfigField "String", "API_BASE_URL", "\"https://ride-assist-dz9a.onrender.com/api/v1\""
         buildConfigField "String", "APP_ENV", "\"production\""
         buildConfigField "String", "ENTITLEMENT_PUBLIC_KEY", "\"${pinnedEntitlementPublicKey}\""
+        // Beta release: unlock all features for free until the next update. Set to false to re-enable subscription gating.
+        buildConfigField "boolean", "FREE_BETA_MODE", "true"
     }
 
     signingConfigs {

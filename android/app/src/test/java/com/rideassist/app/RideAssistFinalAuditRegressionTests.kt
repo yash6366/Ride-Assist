@@ -10,15 +10,6 @@ import org.junit.Test
 /** Regression tests for defects found in the final verification audit (docs/final-verification/FINAL_AUDIT.md). */
 class RideAssistFinalAuditRegressionTests {
 
-    private val config = SmartFilterConfig(
-        minimumFareInr = 100,
-        maximumFareInr = 5000,
-        fareComparisonMethod = "gte",
-        locationFilterEnabled = false,
-        fromLocation = null,
-        toLocation = null
-    )
-
     @Before
     fun setUp() {
         RideDetectionEngine.resetForTests()
@@ -55,7 +46,7 @@ class RideAssistFinalAuditRegressionTests {
             sourceKey = "a11y:com.ubercab.driver",
             postTimeMs = 1_000L,
             nowMs = 1_000L,
-            config = config,
+            minimumFareInr = 100,
             hasAcceptAction = true,
             acceptActionLabel = "Accept",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
@@ -77,7 +68,7 @@ class RideAssistFinalAuditRegressionTests {
             sourceKey = "a11y:com.ubercab.driver",
             postTimeMs = 2_000L,
             nowMs = 2_000L,
-            config = config,
+            minimumFareInr = 100,
             hasAcceptAction = true,
             acceptActionLabel = "Accept",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE

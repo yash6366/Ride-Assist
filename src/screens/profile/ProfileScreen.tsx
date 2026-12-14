@@ -16,7 +16,7 @@ import {
 import { AppIcon, IconName } from '../../components/AppIcon';
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
-import { VEHICLE_TYPE_OPTIONS } from '../../constants/config';
+import { FREE_BETA_MODE, VEHICLE_TYPE_OPTIONS } from '../../constants/config';
 import { DriverVehicle, VehicleStatus, VehicleType } from '../../types';
 import { formatInr, formatShortDate } from '../../utils/fareFilter';
 import { radius, spacing, typography } from '../../theme/theme';
@@ -225,8 +225,8 @@ export const ProfileScreen: React.FC = () => {
             ) : null}
           </View>
           <Badge
-            label={subscription?.hasAccess ? 'ACTIVE' : 'INACTIVE'}
-            tone={subscription?.hasAccess ? 'success' : 'warning'}
+            label={FREE_BETA_MODE ? 'BETA FREE' : subscription?.hasAccess ? 'ACTIVE' : 'INACTIVE'}
+            tone={FREE_BETA_MODE || subscription?.hasAccess ? 'success' : 'warning'}
           />
         </View>
 

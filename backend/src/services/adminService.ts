@@ -1,9 +1,4 @@
 import { query, withTransaction } from '../config/database';
-import {
-  DEFAULT_CLASSIFICATION_THRESHOLDS,
-  DEFAULT_SCORING_WEIGHTS,
-  OPPORTUNITY_ALGORITHM_VERSION,
-} from '../utils/opportunityEngine';
 import { hashPassword, hashPhoneNumber, normalizeIndianPhone } from '../utils/crypto';
 import { AppError } from '../utils/errors';
 import { istDateEndUtc, istDateStartUtc, toIstDateString } from '../utils/istTime';
@@ -1413,111 +1408,7 @@ export async function setAdminUserStatus(
  * recorded (accepted / rejected / dismissed); it is null until drivers record outcomes. Verified acceptances
  * count only ACCEPTED_VERIFIED, which the server stores only for platforms marked AUTHORIZED.
  */
-export function summarizeSmartMatch(
-  rows: Array<{ match_decision: string | null; auto_accept_status: string | null; driver_status: string | null }>
-) {
-  const decisionCounts: Record<string, number> = {
-    MATCHED: 0, NOT_MATCHED: 0, INSUFFICIENT_DATA: 0, EXPIRED: 0, PLATFORM_UNSUPPORTED: 0,
-  };
-  const autoAcceptCounts: Record<string, number> = {};
-  let withDecision = 0;
-  let judged = 0;
-  let agreed = 0;
-  let matchedButDeclined = 0;
-  let notMatchedButAccepted = 0;
-  for (const r of rows) {
-    if (r.auto_accept_status) autoAcceptCounts[r.auto_accept_status] = (autoAcceptCounts[r.auto_accept_status] ?? 0) + 1;
-    if (!r.match_decision) continue;
-    withDecision += 1;
-    decisionCounts[r.match_decision] = (decisionCounts[r.match_decision] ?? 0) + 1;
-    const accepted = r.driver_status === 'ACCEPTED_CONFIRMED';
-    const declined = r.driver_status === 'REJECTED_CONFIRMED' || r.driver_status === 'DISMISSED';
-    if (!accepted && !declined) continue;
-    if (r.match_decision === 'MATCHED') {
-      judged += 1;
-      if (accepted) agreed += 1; else matchedButDeclined += 1;
-    } else if (r.match_decision === 'NOT_MATCHED') {
-      judged += 1;
-      if (declined) agreed += 1; else notMatchedButAccepted += 1;
-    }
-  }
-  const attempts = ['ACCEPTED_VERIFIED', 'REJECTED_BY_PLATFORM', 'NOT_VERIFIED', 'TIMED_OUT']
-    .reduce((n, k) => n + (autoAcceptCounts[k] ?? 0), 0);
-  return {
-    offersWithDecision: withDecision,
-    decisionCounts,
-    matchingAccuracy: {
-      driverJudgedOffers: judged,
-      agreementRate: judged > 0 ? Math.round((agreed / judged) * 1000) / 1000 : null,
-      matchedButDriverDeclined: matchedButDeclined,
-      notMatchedButDriverAccepted: notMatchedButAccepted,
-    },
-    autoAccept: {
-      statusCounts: autoAcceptCounts,
-      authorizedAttempts: attempts,
-      verifiedAcceptances: autoAcceptCounts.ACCEPTED_VERIFIED ?? 0,
-      unsupportedPlatformOffers: autoAcceptCounts.UNSUPPORTED_FOR_AUTO_ACCEPT ?? 0,
-    },
-  };
-}
-
 export async function getSmartDetectionDiagnosticsForAdmin() {
-  const res = await query<{
-    platform_slug: string;
-    platform_name: string;
-    parsing_status: string;
-    classification: string;
-    processing_status: string;
-    opportunity_score: number;
-    extraction_confidence: string;
-    match_decision: string | null;
-    auto_accept_status: string | null;
-    driver_status: string | null;
-  }>(
-    `SELECT platform_slug, platform_name, parsing_status, classification,
-            processing_status, opportunity_score, extraction_confidence,
-            match_decision, auto_accept_status, driver_status
-     FROM ride_opportunities
-     ORDER BY detected_at DESC
-     LIMIT 5000`
-  );
-
-  const rows = res.rows;
-  const classificationCounts: Record<string, number> = {
-    STRONG_MATCH: 0,
-    GOOD_MATCH: 0,
-    LOW_MATCH: 0,
-    REJECTED: 0,
-    NEEDS_REVIEW: 0,
-    INCOMPLETE_DATA: 0,
-    DUPLICATE: 0,
-  };
-  const parserHealthCounts: Record<string, number> = {};
-  const platformStats = new Map<
-    string,
-    { platformSlug: string; platformName: string; total: number; eligible: number; incomplete: number; scoreSum: number; confSum: number }
-  >();
-
-  for (const r of rows) {
-    classificationCounts[r.classification] = (classificationCounts[r.classification] ?? 0) + 1;
-    parserHealthCounts[r.parsing_status] = (parserHealthCounts[r.parsing_status] ?? 0) + 1;
-    const entry = platformStats.get(r.platform_slug) ?? {
-      platformSlug: r.platform_slug,
-      platformName: r.platform_name,
-      total: 0,
-      eligible: 0,
-      incomplete: 0,
-      scoreSum: 0,
-      confSum: 0,
-    };
-    entry.total += 1;
-    if (['STRONG_MATCH', 'GOOD_MATCH', 'LOW_MATCH'].includes(r.classification)) entry.eligible += 1;
-    if (r.classification === 'INCOMPLETE_DATA' || r.parsing_status === 'incomplete_notification') entry.incomplete += 1;
-    entry.scoreSum += Number(r.opportunity_score);
-    entry.confSum += Number(r.extraction_confidence);
-    platformStats.set(r.platform_slug, entry);
-  }
-
   const capabilities = getPlatformCapabilityRegistry();
   const healthMetricsRes = await query<{
     platform_slug: string;
@@ -1565,28 +1456,6 @@ export async function getSmartDetectionDiagnosticsForAdmin() {
   }
 
   return {
-    smartMatch: summarizeSmartMatch(rows),
-    algorithmVersion: OPPORTUNITY_ALGORITHM_VERSION,
-    defaultWeights: DEFAULT_SCORING_WEIGHTS,
-    classificationThresholds: DEFAULT_CLASSIFICATION_THRESHOLDS,
-    totalEvaluatedOpportunities: rows.length,
-    averageScore:
-      rows.length > 0 ? Math.round(rows.reduce((s, r) => s + Number(r.opportunity_score), 0) / rows.length) : 0,
-    incompleteOrErrorCount:
-      (classificationCounts.INCOMPLETE_DATA ?? 0) +
-      (parserHealthCounts.invalid_fare ?? 0) +
-      (parserHealthCounts.unsupported_format ?? 0),
-    classificationCounts,
-    parserHealthCounts,
-    platformMetrics: Array.from(platformStats.values()).map((p) => ({
-      platformSlug: p.platformSlug,
-      platformName: p.platformName,
-      total: p.total,
-      eligible: p.eligible,
-      incomplete: p.incomplete,
-      averageScore: Math.round(p.scoreSum / p.total),
-      averageConfidence: Math.round((p.confSum / p.total) * 100) / 100,
-    })),
     platformCapabilities: capabilities,
     platformHealthMetrics: healthMetricsRes.rows.map((h) => ({
       platformSlug: h.platform_slug,

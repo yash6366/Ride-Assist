@@ -42,9 +42,6 @@ data class ActiveRideRequest(
     val destinationLocation: String?,
     val distanceKm: Double?,
     val durationMin: Int?,
-    val farePerKmInr: Double?,
-    val score: Int,
-    val classification: OpportunityClassification,
     val isEligible: Boolean,
     val hasAcceptAction: Boolean,
     val acceptActionLabel: String?,
@@ -145,7 +142,11 @@ object RideDetectionEngine {
         sourceKey: String?,
         postTimeMs: Long,
         nowMs: Long,
-        config: SmartFilterConfig,
+        minimumFareInr: Int,
+        comparisonMethod: String = "gte",
+        locationFilterEnabled: Boolean = false,
+        fromLocation: String? = null,
+        toLocation: String? = null,
         hasAcceptAction: Boolean = false,
         acceptActionLabel: String? = null,
         screenType: ScreenInspectionType = ScreenInspectionType.NOTIFICATION_ONLY
@@ -161,31 +162,51 @@ object RideDetectionEngine {
             )
         }
 
-        val evaluated = RideAssistOpportunityEngine.evaluateOpportunity(
+        // Plain minimum-fare detection: parse the notification/screen for fare + platform + route, then
+        // compare the fare against the driver's minimum (and the route filter when enabled). No scoring.
+        val parsed = RideAssistFareParser.parseNotification(
             packageName = packageName,
             title = title,
             body = body,
             timestampMs = nowMs,
-            config = config
+            locationFilterEnabled = locationFilterEnabled,
+            fromLocation = fromLocation,
+            toLocation = toLocation
         )
 
-        val fareInr = evaluated.detectedFareInr
-        val farePaise = evaluated.detectedFarePaise
-        if (fareInr == null || farePaise == null) {
+        val fareInr = parsed.detectedFareInr
+        if (fareInr == null || !fareInr.isFinite() || fareInr <= 0.0 || fareInr > 50000.0) {
             return DetectionProcessingResult(
                 accepted = false,
                 duplicate = false,
                 request = currentRequest,
-                reason = evaluated.explanation.recommendation
+                reason = "No valid INR ride fare detected."
             )
+        }
+        val farePaise = RideAssistFareParser.toPaise(fareInr)
+
+        // Trip leg metrics (distance/duration) are kept for display and dedupe; they do not gate eligibility.
+        val metrics = RideAssistFareParser.parserForPackage(packageName).extractMetrics(title, body)
+        val distanceKm = metrics.tripDistanceKm
+        val durationMin = metrics.tripDurationMin
+
+        val farePassed = RideAssistFareParser.isEligible(fareInr, minimumFareInr, comparisonMethod)
+        val routeOk = if (locationFilterEnabled) parsed.routeMatchStatus == RouteMatchStatus.MATCHED else true
+        val shouldAlert = farePassed && routeOk
+
+        val sym = RideAssistFareParser.comparisonSymbol(comparisonMethod)
+        val reason = when {
+            !farePassed -> "Fare ₹${farePaise / 100.0} did not meet your minimum ($sym ₹$minimumFareInr)."
+            !routeOk -> "Route did not match your preferred pickup → destination direction."
+            else -> "Eligible ride on ${parsed.platformName}: ₹${farePaise / 100.0} ($sym ₹$minimumFareInr)."
         }
 
         val fingerprint = deduplicator.computeStableFingerprint(
-            platformSlug = evaluated.platformSlug,
+            platformSlug = parsed.platformSlug,
             farePaise = farePaise,
-            pickupLocation = evaluated.pickupLocation,
-            destinationLocation = evaluated.destinationLocation,
-            distanceKm = evaluated.distanceKm
+            pickupLocation = parsed.pickupLocation,
+            destinationLocation = parsed.destinationLocation,
+            distanceKm = distanceKm
         )
 
         val existing = currentRequest
@@ -194,12 +215,12 @@ object RideDetectionEngine {
         // window is treated as the same ride and merged, so the driver is alerted once.
         val sameRideAsExisting = existing != null && (nowMs - existing.detectedAtMs) < 30_000L && (
             existing.requestId == fingerprint ||
-                (existing.platformSlug == evaluated.platformSlug && existing.farePaise == farePaise &&
+                (existing.platformSlug == parsed.platformSlug && existing.farePaise == farePaise &&
                     existing.source != source)
             )
         // Exception: if the first view was filtered out (e.g. incomplete notification) and this richer view
         // passes the driver's rules, fall through and raise the alert the driver has not had yet.
-        if (existing != null && sameRideAsExisting && (existing.isEligible || !evaluated.shouldAlertDriver)) {
+        if (existing != null && sameRideAsExisting && (existing.isEligible || !shouldAlert)) {
             val enrichedAccept = existing.hasAcceptAction || hasAcceptAction
             val enrichedLabel = acceptActionLabel ?: existing.acceptActionLabel
             val mergedSource = if (existing.source != source) DetectionSource.HYBRID else existing.source
@@ -244,7 +265,7 @@ object RideDetectionEngine {
             )
         }
 
-        val nextState = if (evaluated.shouldAlertDriver) {
+        val nextState = if (shouldAlert) {
             RideRequestState.AWAITING_CONFIRMATION
         } else {
             RideRequestState.FILTER_REJECTED
@@ -253,33 +274,30 @@ object RideDetectionEngine {
         val active = ActiveRideRequest(
             requestId = fingerprint,
             packageName = packageName,
-            platformSlug = evaluated.platformSlug,
-            platformName = evaluated.platformName,
+            platformSlug = parsed.platformSlug,
+            platformName = parsed.platformName,
             source = source,
             fareInr = fareInr,
             farePaise = farePaise,
-            pickupLocation = evaluated.pickupLocation,
-            destinationLocation = evaluated.destinationLocation,
-            distanceKm = evaluated.distanceKm,
-            durationMin = evaluated.durationMin,
-            farePerKmInr = evaluated.farePerKmInr,
-            score = evaluated.score,
-            classification = evaluated.classification,
-            isEligible = evaluated.shouldAlertDriver,
+            pickupLocation = parsed.pickupLocation,
+            destinationLocation = parsed.destinationLocation,
+            distanceKm = distanceKm,
+            durationMin = durationMin,
+            isEligible = shouldAlert,
             hasAcceptAction = hasAcceptAction,
             acceptActionLabel = acceptActionLabel,
             screenType = screenType,
             state = nextState,
             detectedAtMs = nowMs,
             updatedAtMs = nowMs,
-            stateReason = evaluated.explanation.recommendation
+            stateReason = reason
         )
         currentRequest = active
         return DetectionProcessingResult(
             accepted = true,
             duplicate = false,
             request = active,
-            reason = evaluated.explanation.recommendation
+            reason = reason
         )
     }
 

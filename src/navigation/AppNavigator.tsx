@@ -26,7 +26,6 @@ import { FareFilterScreen } from '../screens/rides/FareFilterScreen';
 import { FloatingAssistantScreen } from '../screens/rides/FloatingAssistantScreen';
 import { PlatformManagementScreen } from '../screens/platforms/PlatformManagementScreen';
 import { RideActivityScreen } from '../screens/rides/RideActivityScreen';
-import { OpportunityDetailScreen } from '../screens/rides/OpportunityDetailScreen';
 import { AnalyticsScreen } from '../screens/rides/AnalyticsScreen';
 import { SubscriptionPlansScreen } from '../screens/subscriptions/SubscriptionPlansScreen';
 import { RedeemCouponScreen } from '../screens/subscriptions/RedeemCouponScreen';
@@ -99,13 +98,6 @@ export const AppNavigator: React.FC = () => {
         rawBody: event.rawBody ?? undefined,
         notificationTimestamp: event.receivedAt,
         dedupeKey: event.dedupeKey ?? undefined,
-        matchDecision: event.matchDecision,
-        decisionReason: event.decisionReason,
-        autoAcceptStatus: event.autoAcceptStatus,
-        rideCategory: event.rideCategory,
-        pickupDistanceKm: event.pickupDistanceKm,
-        offerExpiresInSec: event.offerExpiresInSec,
-        pickupEtaMin: event.pickupEtaMin,
       }).catch(() => undefined);
     });
 
@@ -190,7 +182,6 @@ export const AppNavigator: React.FC = () => {
         <Stack.Screen name="FloatingAssistant" component={FloatingAssistantScreen} />
         <Stack.Screen name="PlatformManagement" component={PlatformManagementScreen} />
         <Stack.Screen name="RideActivity" component={RideActivityScreen} />
-        <Stack.Screen name="OpportunityDetail" component={OpportunityDetailScreen} />
         <Stack.Screen name="Analytics" component={AnalyticsScreen} />
         <Stack.Screen name="SubscriptionPlans" component={SubscriptionPlansScreen} />
         <Stack.Screen name="RedeemCoupon" component={RedeemCouponScreen} />

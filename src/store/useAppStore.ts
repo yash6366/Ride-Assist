@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { RideAssistNative } from '../android/RideAssistNative';
 import { bufferOffer, FlushResult, flushBufferedOffers, isRetryableIngestError } from '../services/offerBuffer';
-import { UI_PREF_KEYS } from '../constants/config';
+import { FREE_BETA_MODE, UI_PREF_KEYS } from '../constants/config';
 import {
   ApiError,
   hasAuthToken,
@@ -17,11 +17,9 @@ import {
   DriverAnalytics,
   DriverVehicle,
   FareComparisonMethod,
-  OpportunityAnalytics,
   PaymentHistoryItem,
   RideActivityItem,
   RideOpportunityEvent,
-  RideOpportunityItem,
   RidePreferences,
   SubscriptionHistoryItem,
   SubscriptionPlan,
@@ -30,26 +28,15 @@ import {
   UserSubscription,
   VehicleStatus,
   VehicleType,
-  RideCategory,
 } from '../types';
 
 export interface FareLocationFilterInput {
   minimumFareInr: number;
-  maximumFareInr?: number | null;
   fareComparisonMethod: FareComparisonMethod;
   notificationDelaySeconds: number;
   locationFilterEnabled: boolean;
   fromLocation: string | null;
   toLocation: string | null;
-  minimumFarePerKmInr?: number | null;
-  maxDistanceKm?: number | null;
-  maxPickupDistanceKm?: number | null;
-  minTripDistanceKm?: number | null;
-  minEarningsPerHourInr?: number | null;
-  preferredRideCategories?: RideCategory[];
-  autoAcceptEnabled?: boolean;
-  maxDurationMin?: number | null;
-  minimumOpportunityScore?: number;
 }
 
 interface ScopedLocalVehicleCache {
@@ -59,22 +46,11 @@ interface ScopedLocalVehicleCache {
 
 const DEFAULT_PREFERENCES: RidePreferences = {
   minimumFareInr: 300,
-  maximumFareInr: null,
   fareComparisonMethod: 'gte',
   notificationDelaySeconds: 1,
   locationFilterEnabled: false,
   fromLocation: null,
   toLocation: null,
-  minimumFarePerKmInr: null,
-  maxDistanceKm: null,
-  maxPickupDistanceKm: null,
-  minTripDistanceKm: null,
-  minEarningsPerHourInr: null,
-  preferredRideCategories: [],
-  autoAcceptEnabled: false,
-  maxDurationMin: null,
-  minimumOpportunityScore: 0,
-  scoringWeights: { fareWeight: 45, routeWeight: 25, confidenceWeight: 15, detailWeight: 15 },
   filterConfigured: false,
   assistantActive: false,
   floatingOverlayEnabled: false,
@@ -157,9 +133,9 @@ const DEFAULT_PLATFORMS: SupportedPlatform[] = [
     integrationDisclosure:
       'Independent notification-listener companion. Driver manually confirms rides in Ola.',
     brandColor: '#84CC16',
-    isEnabled: false,
+    isEnabled: true,
     notificationPermissionGranted: false,
-    connectionStatus: 'disabled',
+    connectionStatus: 'not_connected',
     lastEventAt: null,
   },
   {
@@ -322,21 +298,11 @@ async function pushNativeSync(
     RideAssistNative.syncEntitlementLease(subscription?.entitlement ?? null, userId).catch(() => false),
     RideAssistNative.syncAssistantConfig({
       minimumFareInr: prefs.minimumFareInr,
-      maximumFareInr: prefs.maximumFareInr ?? null,
       fareComparisonMethod: prefs.fareComparisonMethod,
       notificationDelaySeconds: prefs.notificationDelaySeconds,
       locationFilterEnabled: prefs.locationFilterEnabled,
       fromLocation: prefs.fromLocation,
       toLocation: prefs.toLocation,
-      minimumFarePerKmInr: prefs.minimumFarePerKmInr ?? null,
-      maxDistanceKm: prefs.maxDistanceKm ?? null,
-      maxPickupDistanceKm: prefs.maxPickupDistanceKm ?? null,
-      minTripDistanceKm: prefs.minTripDistanceKm ?? null,
-      minEarningsPerHourInr: prefs.minEarningsPerHourInr ?? null,
-      preferredRideCategories: prefs.preferredRideCategories ?? [],
-      autoAcceptAuthorized: prefs.autoAcceptEnabled === true,
-      maxDurationMin: prefs.maxDurationMin ?? null,
-      minimumOpportunityScore: prefs.minimumOpportunityScore ?? 0,
       filterConfigured: prefs.filterConfigured,
       assistantActive: prefs.assistantActive,
       floatingOverlayEnabled: prefs.floatingOverlayEnabled,
@@ -368,9 +334,7 @@ interface AppStoreState {
   preferences: RidePreferences;
   platforms: SupportedPlatform[];
   recentActivity: RideActivityItem[];
-  opportunities: RideOpportunityItem[];
   analytics: DriverAnalytics | null;
-  opportunityAnalytics: OpportunityAnalytics | null;
   paymentHistory: PaymentHistoryItem[];
   supportTickets: SupportTicket[];
   latestEligibleOpportunity: RideOpportunityEvent | null;
@@ -436,18 +400,6 @@ interface AppStoreState {
     activityId: string,
     status: 'opened_in_app' | 'driver_marked_completed' | 'driver_dismissed'
   ) => Promise<void>;
-  applyOpportunityDecision: (
-    opportunityId: string,
-    action:
-      | 'view'
-      | 'open_partner_app'
-      | 'dismiss'
-      | 'snooze'
-      | 'confirm_accepted'
-      | 'confirm_rejected'
-      | 'mark_outcome_unknown',
-    options?: { snoozeMinutes?: number; notes?: string }
-  ) => Promise<RideOpportunityItem>;
   snoozeAlerts: (minutes: number) => Promise<RidePreferences>;
   setLatestOpportunity: (event: RideOpportunityEvent | null) => void;
   logout: () => Promise<void>;
@@ -473,6 +425,9 @@ async function syncDeviceEntitlement(
   userId: string | undefined
 ): Promise<DeviceEntitlementStatus> {
   if (!RideAssistNative.isAvailable() || !userId) return 'not_applicable';
+  if (FREE_BETA_MODE) {
+    return 'verified';
+  }
   if (!sub.hasAccess) {
     await RideAssistNative.clearEntitlementLease().catch(() => undefined);
     return 'not_applicable';
@@ -502,9 +457,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   preferences: DEFAULT_PREFERENCES,
   platforms: DEFAULT_PLATFORMS,
   recentActivity: [],
-  opportunities: [],
   analytics: null,
-  opportunityAnalytics: null,
   paymentHistory: [],
   supportTickets: [],
   latestEligibleOpportunity: null,
@@ -535,49 +488,46 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         androidPermissions: perms,
       });
 
-      await get().loadPlans().catch(() => undefined);
+      void get().loadPlans().catch(() => undefined);
 
       if (hasSession) {
-        // Validate session against authoritative backend (auto-refreshes expired access token via refresh token)
-        try {
-          await get().refreshAll();
-          if (get().user && hasAuthToken()) {
-            set({ isAuthenticated: true });
-          } else if (!hasAuthToken()) {
-            await setAuthTokens(null, null);
-            await clearUserCachedStorage();
-            await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
-            get().resetSessionLocally();
-          } else {
-            // Transient network error on startup: restore cached session snapshot if available
-            const cached = await loadCachedSessionSnapshot();
-            if (cached) {
-              set({
-                isAuthenticated: true,
-                user: cached.user,
-                subscription: cached.subscription,
-                preferences: cached.preferences ?? get().preferences,
-              });
+        const cached = await loadCachedSessionSnapshot();
+        if (cached) {
+          // Open immediately from cached session and refresh from backend in the background
+          set({
+            isAuthenticated: true,
+            user: cached.user,
+            subscription: cached.subscription,
+            preferences: cached.preferences ?? get().preferences,
+          });
+          void get()
+            .refreshAll()
+            .then(() => {
+              if (!hasAuthToken()) {
+                get().resetSessionLocally();
+              }
+            })
+            .catch(() => undefined);
+        } else {
+          // No cached snapshot yet: validate session against authoritative backend
+          try {
+            await get().refreshAll();
+            if (get().user && hasAuthToken()) {
+              set({ isAuthenticated: true });
+            } else if (!hasAuthToken()) {
+              await setAuthTokens(null, null);
+              await clearUserCachedStorage();
+              await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
+              get().resetSessionLocally();
             } else {
               set({ isAuthenticated: false, user: null });
             }
-          }
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 401) {
-            await setAuthTokens(null, null);
-            await clearUserCachedStorage();
-            await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
-            get().resetSessionLocally();
-          } else if (hasAuthToken()) {
-            const cached = await loadCachedSessionSnapshot();
-            if (cached) {
-              set({
-                isAuthenticated: true,
-                user: cached.user,
-                subscription: cached.subscription,
-                preferences: cached.preferences ?? get().preferences,
-                dataError: err instanceof Error ? err.message : 'Unable to reach server on startup.',
-              });
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+              await setAuthTokens(null, null);
+              await clearUserCachedStorage();
+              await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
+              get().resetSessionLocally();
             } else {
               set({
                 isAuthenticated: false,
@@ -585,8 +535,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 dataError: err instanceof Error ? err.message : 'Unable to reach server on startup.',
               });
             }
-          } else {
-            get().resetSessionLocally();
           }
         }
       } else {
@@ -818,24 +766,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({ deviceEntitlement });
 
         if (sub.hasAccess) {
-          const [actRes, stats, oppRes, oppStats] = await Promise.all([
+          const [actRes, stats] = await Promise.all([
             rideAssistApi.getRideActivity({ page: 1, limit: 50 }),
             rideAssistApi.getAnalytics(),
-            rideAssistApi.getOpportunities({ page: 1, limit: 50 }).catch(() => ({ items: [] })),
-            rideAssistApi.getOpportunityAnalytics().catch(() => null),
           ]);
           set({
             recentActivity: actRes.items,
             analytics: stats,
-            opportunities: oppRes.items,
-            opportunityAnalytics: oppStats,
           });
         } else {
           if (RideAssistNative.isAvailable()) {
             await RideAssistNative.stopFloatingAssistant().catch(() => undefined);
             await RideAssistNative.clearEntitlementLease().catch(() => undefined);
           }
-          set({ recentActivity: [], opportunities: [], analytics: null, opportunityAnalytics: null });
+          set({ recentActivity: [], analytics: null });
         }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -878,24 +822,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     const payload = {
       minimumFareInr: Math.round(config.minimumFareInr),
-      maximumFareInr: config.maximumFareInr ? Math.round(config.maximumFareInr) : null,
       fareComparisonMethod: config.fareComparisonMethod,
       notificationDelaySeconds: Math.min(5, Math.max(1, Math.round(config.notificationDelaySeconds))),
       locationFilterEnabled: config.locationFilterEnabled,
       fromLocation: config.fromLocation?.trim() || null,
       toLocation: config.toLocation?.trim() || null,
-      minimumFarePerKmInr: config.minimumFarePerKmInr ?? null,
-      maxDistanceKm: config.maxDistanceKm ?? null,
-      maxPickupDistanceKm: config.maxPickupDistanceKm ?? null,
-      minTripDistanceKm: config.minTripDistanceKm ?? null,
-      minEarningsPerHourInr: config.minEarningsPerHourInr ?? null,
-      ...(config.preferredRideCategories !== undefined ? { preferredRideCategories: config.preferredRideCategories } : {}),
-      ...(config.autoAcceptEnabled !== undefined ? { autoAcceptEnabled: config.autoAcceptEnabled } : {}),
-      maxDurationMin: config.maxDurationMin ? Math.round(config.maxDurationMin) : null,
-      minimumOpportunityScore:
-        config.minimumOpportunityScore !== undefined
-          ? Math.max(0, Math.min(100, Math.round(config.minimumOpportunityScore)))
-          : 0,
       filterConfigured: true,
     };
 
@@ -946,9 +877,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     }
 
-    // 2. Verify authoritative backend subscription/trial entitlement
-    const latestSub = await get().refreshSubscription();
-    if (!latestSub?.hasAccess) {
+    // 2. Verify authoritative backend subscription/trial entitlement (bypassed during Free Beta)
+    const latestSub = await get().refreshSubscription().catch(() => get().subscription);
+    if (!FREE_BETA_MODE && !latestSub?.hasAccess) {
       return {
         ok: false,
         code: 'SUBSCRIPTION_REQUIRED',
@@ -972,24 +903,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const payload = {
         minimumFareInr: Math.round(config.minimumFareInr),
-        maximumFareInr: config.maximumFareInr ? Math.round(config.maximumFareInr) : null,
         fareComparisonMethod: config.fareComparisonMethod,
         notificationDelaySeconds: Math.round(config.notificationDelaySeconds),
         locationFilterEnabled: config.locationFilterEnabled,
         fromLocation: config.fromLocation?.trim() || null,
         toLocation: config.toLocation?.trim() || null,
-        minimumFarePerKmInr: config.minimumFarePerKmInr ?? null,
-        maxDistanceKm: config.maxDistanceKm ?? null,
-        maxPickupDistanceKm: config.maxPickupDistanceKm ?? null,
-        minTripDistanceKm: config.minTripDistanceKm ?? null,
-      minEarningsPerHourInr: config.minEarningsPerHourInr ?? null,
-        ...(config.preferredRideCategories !== undefined ? { preferredRideCategories: config.preferredRideCategories } : {}),
-        ...(config.autoAcceptEnabled !== undefined ? { autoAcceptEnabled: config.autoAcceptEnabled } : {}),
-        maxDurationMin: config.maxDurationMin ? Math.round(config.maxDurationMin) : null,
-        minimumOpportunityScore:
-          config.minimumOpportunityScore !== undefined
-            ? Math.max(0, Math.min(100, Math.round(config.minimumOpportunityScore)))
-            : 0,
         filterConfigured: true,
         assistantActive: true,
       };
@@ -1060,8 +978,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       if (nextActive) {
-        const latestSub = await get().refreshSubscription();
-        if (!latestSub?.hasAccess) {
+        const latestSub = await get().refreshSubscription().catch(() => get().subscription);
+        if (!FREE_BETA_MODE && !latestSub?.hasAccess) {
           return {
             ok: false,
             code: 'SUBSCRIPTION_REQUIRED',
@@ -1131,8 +1049,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       if (enable) {
-        const latestSub = await get().refreshSubscription();
-        if (!latestSub?.hasAccess) {
+        const latestSub = await get().refreshSubscription().catch(() => get().subscription);
+        if (!FREE_BETA_MODE && !latestSub?.hasAccess) {
           return {
             ok: false,
             code: 'SUBSCRIPTION_REQUIRED',
@@ -1291,13 +1209,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     void Promise.all([
       rideAssistApi.getRideActivity({ page: 1, limit: 50 }).catch(() => null),
       rideAssistApi.getAnalytics().catch(() => null),
-      rideAssistApi.getOpportunities({ page: 1, limit: 50 }).catch(() => null),
-    ]).then(([actRes, stats, oppRes]) => {
+    ]).then(([actRes, stats]) => {
       if (!hasAuthToken() || get().user?.id !== activeUserId) return;
       set((state) => ({
         recentActivity: actRes ? actRes.items : state.recentActivity,
         analytics: stats ?? state.analytics,
-        opportunities: oppRes ? oppRes.items : state.opportunities,
       }));
     });
     return result;
@@ -1315,25 +1231,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     await rideAssistApi.updateRideActivityStatus(activityId, status);
     await get().refreshAll();
-  },
-
-  applyOpportunityDecision: async (opportunityId, action, options) => {
-    const user = get().user;
-    if (!hasAuthToken() || !user) {
-      throw new Error('Authentication required to record opportunity decision.');
-    }
-    const updated = await rideAssistApi.applyOpportunityDecision(opportunityId, {
-      action,
-      snoozeMinutes: options?.snoozeMinutes,
-      notes: options?.notes,
-    });
-    if (action === 'snooze' && RideAssistNative.isAvailable()) {
-      await RideAssistNative.snoozeAlerts(options?.snoozeMinutes ?? 15).catch(() => undefined);
-    }
-    set((state) => ({
-      opportunities: state.opportunities.map((o) => (o.id === opportunityId ? updated : o)),
-    }));
-    return updated;
   },
 
   snoozeAlerts: async (minutes) => {
@@ -1412,9 +1309,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       preferences: DEFAULT_PREFERENCES,
       platforms: DEFAULT_PLATFORMS,
       recentActivity: [],
-      opportunities: [],
       analytics: null,
-      opportunityAnalytics: null,
       paymentHistory: [],
       supportTickets: [],
       latestEligibleOpportunity: null,

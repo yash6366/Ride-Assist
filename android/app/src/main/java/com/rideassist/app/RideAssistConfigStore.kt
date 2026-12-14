@@ -39,25 +39,16 @@ data class DiagnosticSummary(
 object RideAssistConfigStore {
     private const val PREFS = "rideassist_companion_config"
     private const val KEY_MIN_FARE = "minimum_fare_inr"
-    private const val KEY_MAX_FARE = "maximum_fare_inr"
     private const val KEY_COMPARISON_METHOD = "fare_comparison_method"
     private const val KEY_NOTIFICATION_DELAY = "notification_delay_seconds"
     private const val KEY_LOCATION_FILTER_ENABLED = "location_filter_enabled"
     private const val KEY_FROM_LOCATION = "from_location"
     private const val KEY_TO_LOCATION = "to_location"
-    private const val KEY_MIN_FARE_PER_KM = "min_fare_per_km_inr"
-    private const val KEY_MAX_DISTANCE_KM = "max_distance_km"
-    private const val KEY_MAX_PICKUP_DISTANCE_KM = "max_pickup_distance_km"
-    private const val KEY_MIN_TRIP_DISTANCE_KM = "min_trip_distance_km"
-    private const val KEY_MIN_EARNINGS_PER_HOUR = "min_earnings_per_hour_inr"
     private const val KEY_A11Y_STANDARD = "a11y_standard_count"
     private const val KEY_A11Y_CUSTOM = "a11y_custom_count"
     private const val KEY_A11Y_PROTECTED = "a11y_protected_count"
     private const val KEY_A11Y_CONNECTED = "a11y_connected"
     private const val KEY_A11Y_LAST_CHANGE_TS = "a11y_last_change_ts"
-    private const val KEY_PREFERRED_RIDE_CATEGORIES = "preferred_ride_categories"
-    private const val KEY_MAX_DURATION_MIN = "max_duration_min"
-    private const val KEY_MIN_OPP_SCORE = "min_opportunity_score"
     private const val KEY_FILTER_CONFIGURED = "filter_configured"
     private const val KEY_ASSISTANT_ACTIVE = "assistant_active"
     private const val KEY_FLOATING_ENABLED = "floating_overlay_enabled"
@@ -119,41 +110,6 @@ object RideAssistConfigStore {
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun getMinimumFare(context: Context): Int = prefs(context).getInt(KEY_MIN_FARE, 300)
-    fun getMaximumFare(context: Context): Int? {
-        val v = prefs(context).getInt(KEY_MAX_FARE, 0)
-        return if (v > 0) v else null
-    }
-    fun getMinimumFarePerKm(context: Context): Double? {
-        val v = prefs(context).getFloat(KEY_MIN_FARE_PER_KM, 0f).toDouble()
-        return if (v > 0.0) v else null
-    }
-    fun getMaxPickupDistanceKm(context: Context): Double? {
-        val v = prefs(context).getFloat(KEY_MAX_PICKUP_DISTANCE_KM, 0f).toDouble()
-        return if (v > 0.0) v else null
-    }
-
-    fun setMaxPickupDistanceKm(context: Context, km: Double?) {
-        val safe = km?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtMost(50.0) ?: 0.0
-        prefs(context).edit().putFloat(KEY_MAX_PICKUP_DISTANCE_KM, safe.toFloat()).apply()
-    }
-
-    /** The one place both detection paths (notifications and screen) read the driver's filters from. */
-    fun buildSmartFilterConfig(context: Context): SmartFilterConfig = SmartFilterConfig(
-        minimumFareInr = getMinimumFare(context),
-        maximumFareInr = getMaximumFare(context),
-        fareComparisonMethod = getComparisonMethod(context),
-        locationFilterEnabled = isLocationFilterEnabled(context),
-        fromLocation = getFromLocation(context),
-        toLocation = getToLocation(context),
-        minimumFarePerKmInr = getMinimumFarePerKm(context),
-        maxDistanceKm = getMaxDistanceKm(context),
-        maxDurationMin = getMaxDurationMin(context),
-        maxPickupDistanceKm = getMaxPickupDistanceKm(context),
-        minTripDistanceKm = getMinTripDistanceKm(context),
-        preferredRideCategories = getPreferredRideCategories(context),
-        minEarningsPerHourInr = getMinEarningsPerHour(context),
-        minimumOpportunityScore = getMinimumOpportunityScore(context)
-    )
 
     fun recordAccessibilityScreen(context: Context, type: ScreenInspectionType) {
         val p = prefs(context)
@@ -186,45 +142,6 @@ object RideAssistConfigStore {
 
     fun getAccessibilityLastChangeMs(context: Context): Long = prefs(context).getLong(KEY_A11Y_LAST_CHANGE_TS, 0L)
 
-    fun getMinEarningsPerHour(context: Context): Double? {
-        val v = prefs(context).getFloat(KEY_MIN_EARNINGS_PER_HOUR, 0f).toDouble()
-        return if (v > 0.0) v else null
-    }
-
-    fun setMinEarningsPerHour(context: Context, inr: Double?) {
-        val safe = inr?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtMost(10_000.0) ?: 0.0
-        prefs(context).edit().putFloat(KEY_MIN_EARNINGS_PER_HOUR, safe.toFloat()).apply()
-    }
-
-    fun getMinTripDistanceKm(context: Context): Double? {
-        val v = prefs(context).getFloat(KEY_MIN_TRIP_DISTANCE_KM, 0f).toDouble()
-        return if (v > 0.0) v else null
-    }
-
-    fun setMinTripDistanceKm(context: Context, km: Double?) {
-        val safe = km?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtMost(500.0) ?: 0.0
-        prefs(context).edit().putFloat(KEY_MIN_TRIP_DISTANCE_KM, safe.toFloat()).apply()
-    }
-
-    fun getPreferredRideCategories(context: Context): Set<String> =
-        (prefs(context).getString(KEY_PREFERRED_RIDE_CATEGORIES, "") ?: "")
-            .split(',').map { it.trim().lowercase() }.filter { it in RideAssistFareParser.RIDE_CATEGORIES }.toSet()
-
-    fun setPreferredRideCategories(context: Context, categories: Collection<String>) {
-        val clean = categories.map { it.trim().lowercase() }.filter { it in RideAssistFareParser.RIDE_CATEGORIES }.distinct()
-        prefs(context).edit().putString(KEY_PREFERRED_RIDE_CATEGORIES, clean.joinToString(",")).apply()
-    }
-
-    fun getMaxDistanceKm(context: Context): Double? {
-        val v = prefs(context).getFloat(KEY_MAX_DISTANCE_KM, 0f).toDouble()
-        return if (v > 0.0) v else null
-    }
-    fun getMaxDurationMin(context: Context): Int? {
-        val v = prefs(context).getInt(KEY_MAX_DURATION_MIN, 0)
-        return if (v > 0) v else null
-    }
-    fun getMinimumOpportunityScore(context: Context): Int =
-        prefs(context).getInt(KEY_MIN_OPP_SCORE, 0).coerceIn(0, 100)
     fun getComparisonMethod(context: Context): String = prefs(context).getString(KEY_COMPARISON_METHOD, "gte") ?: "gte"
     fun getNotificationDelaySeconds(context: Context): Int =
         prefs(context).getInt(KEY_NOTIFICATION_DELAY, 1).coerceIn(1, 5)
@@ -359,7 +276,13 @@ object RideAssistConfigStore {
     fun getEnabledPackages(context: Context): Set<String> {
         return prefs(context).getStringSet(
             KEY_ENABLED_PACKAGES,
-            setOf("com.ubercab.driver", "com.rapido.rider", "in.juspay.nammayatripartner")
+            setOf(
+                "com.ubercab.driver",
+                "com.rapido.rider",
+                "com.rapido.captain",
+                "in.juspay.nammayatripartner",
+                "com.olacabs.oladriver"
+            )
         ) ?: emptySet()
     }
 
@@ -377,11 +300,6 @@ object RideAssistConfigStore {
         enabledPackages: Set<String>,
         soundAlertsEnabled: Boolean,
         vibrationAlertsEnabled: Boolean,
-        maximumFareInr: Int? = null,
-        minimumFarePerKmInr: Double? = null,
-        maxDistanceKm: Double? = null,
-        maxDurationMin: Int? = null,
-        minimumOpportunityScore: Int = 0,
         quietHoursEnabled: Boolean = false,
         quietHoursStart: String? = null,
         quietHoursEnd: String? = null,
@@ -395,16 +313,11 @@ object RideAssistConfigStore {
     ) {
         prefs(context).edit()
             .putInt(KEY_MIN_FARE, minimumFareInr)
-            .putInt(KEY_MAX_FARE, maximumFareInr ?: 0)
             .putString(KEY_COMPARISON_METHOD, fareComparisonMethod)
             .putInt(KEY_NOTIFICATION_DELAY, notificationDelaySeconds.coerceIn(1, 5))
             .putBoolean(KEY_LOCATION_FILTER_ENABLED, locationFilterEnabled)
             .putString(KEY_FROM_LOCATION, fromLocation?.takeIf { it.isNotBlank() })
             .putString(KEY_TO_LOCATION, toLocation?.takeIf { it.isNotBlank() })
-            .putFloat(KEY_MIN_FARE_PER_KM, (minimumFarePerKmInr ?: 0.0).toFloat())
-            .putFloat(KEY_MAX_DISTANCE_KM, (maxDistanceKm ?: 0.0).toFloat())
-            .putInt(KEY_MAX_DURATION_MIN, maxDurationMin ?: 0)
-            .putInt(KEY_MIN_OPP_SCORE, minimumOpportunityScore.coerceIn(0, 100))
             .putBoolean(KEY_FILTER_CONFIGURED, filterConfigured)
             .putBoolean(KEY_ASSISTANT_ACTIVE, assistantActive)
             .putBoolean(KEY_FLOATING_ENABLED, floatingOverlayEnabled)
@@ -773,6 +686,9 @@ object RideAssistConfigStore {
         context: Context,
         pinnedPublicKeySpkiBase64: String = BuildConfig.ENTITLEMENT_PUBLIC_KEY
     ): Boolean {
+        if (BuildConfig.FREE_BETA_MODE) {
+            return true
+        }
         val p = prefs(context)
         val expectedUserId = p.getString(KEY_ACTIVE_USER_ID, null)
         val serverSig = p.getString(KEY_ENT_SERVER_SIG, null)

@@ -25,6 +25,7 @@ import {
 } from '../../utils/fareFilter';
 import { radius, spacing, typography } from '../../theme/theme';
 import { RideAssistNative } from '../../android/RideAssistNative';
+import { FREE_BETA_MODE } from '../../constants/config';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -36,7 +37,6 @@ export const HomeDashboardScreen: React.FC = () => {
   const preferences = useAppStore((s) => s.preferences);
   const platforms = useAppStore((s) => s.platforms);
   const latestEligibleOpportunity = useAppStore((s) => s.latestEligibleOpportunity);
-  const opportunityAnalytics = useAppStore((s) => s.opportunityAnalytics);
   const androidPermissions = useAppStore((s) => s.androidPermissions);
   const loadingData = useAppStore((s) => s.loadingData);
   const dataError = useAppStore((s) => s.dataError);
@@ -113,6 +113,9 @@ export const HomeDashboardScreen: React.FC = () => {
   };
 
   const subBadge = (() => {
+    if (FREE_BETA_MODE) {
+      return { label: 'BETA • FREE ACCESS', tone: 'success' as const };
+    }
     if (!subscription) return { label: 'CHECKING', tone: 'neutral' as const };
     if (subscription.status === 'trial' && subscription.hasAccess) {
       return { label: `FREE TRIAL • ${formatCountdown(liveSeconds)}`, tone: 'warning' as const };
@@ -184,13 +187,50 @@ export const HomeDashboardScreen: React.FC = () => {
                     : 'neutral'
               }
             />
-            <Text style={[typography.micro, { color: '#CBD5E1' }]}>
-              {enabledPlatformsCount} ride app{enabledPlatformsCount === 1 ? '' : 's'} enabled
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {FREE_BETA_MODE ? <Badge label="BETA • FREE" tone="primary" /> : null}
+              <Text style={[typography.micro, { color: '#CBD5E1' }]}>
+                {enabledPlatformsCount} ride app{enabledPlatformsCount === 1 ? '' : 's'}
+              </Text>
+            </View>
           </View>
         </Card>
 
         {dataError ? <ErrorState message={dataError} onRetry={refreshAll} /> : null}
+
+        {RideAssistNative.isAvailable() &&
+        (!androidPermissions.notificationListenerGranted ||
+          !androidPermissions.overlayPermissionGranted ||
+          !androidPermissions.accessibilityServiceGranted) ? (
+          <Card style={{ borderColor: palette.primary, borderWidth: 1, gap: spacing.sm }}>
+            <View style={styles.rowBetween}>
+              <View style={styles.cardTitleRow}>
+                <View style={[styles.iconBadge, { backgroundColor: palette.primaryLight }]}>
+                  <AppIcon name="shield" size={18} color={palette.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[typography.h3, { color: palette.textPrimary }]}>Finish App Setup</Text>
+                  <Text style={[typography.micro, { color: palette.textMuted }]}>
+                    {[
+                      !androidPermissions.notificationListenerGranted ? 'Notifications' : null,
+                      !androidPermissions.overlayPermissionGranted ? 'Overlay' : null,
+                      !androidPermissions.accessibilityServiceGranted ? 'Accessibility' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}{' '}
+                    needed
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => navigation.navigate('RideAssistant')}
+                style={[styles.editChip, { borderColor: palette.primary, backgroundColor: palette.primaryLight }]}
+              >
+                <Text style={[typography.micro, { color: palette.primary }]}>Setup</Text>
+              </TouchableOpacity>
+            </View>
+          </Card>
+        ) : null}
 
         {isListenerDisconnected ? (
           <Card style={{ borderColor: palette.warning, borderWidth: 1.5, gap: spacing.sm }}>
@@ -229,10 +269,15 @@ export const HomeDashboardScreen: React.FC = () => {
                   : 'Tap button to review fare & route filters and activate'}
               </Text>
             </View>
-            <Badge
-              label={isAssistantActive ? 'ON' : 'OFF'}
-              tone={isAssistantActive ? 'success' : 'neutral'}
-            />
+            <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+              {androidPermissions.autoAcceptAuthorized ? (
+                <Badge label="AUTO-ACCEPT" tone="primary" />
+              ) : null}
+              <Badge
+                label={isAssistantActive ? 'ON' : 'OFF'}
+                tone={isAssistantActive ? 'success' : 'neutral'}
+              />
+            </View>
           </View>
 
           <AssistantPowerButton
@@ -268,6 +313,33 @@ export const HomeDashboardScreen: React.FC = () => {
               />
               <Text style={[typography.micro, { color: palette.textSecondary }]}>
                 Notif Access: {androidPermissions.notificationListenerGranted ? 'Granted' : 'Tap to Grant'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => navigation.navigate('RideAssistant')}
+              style={styles.nativePill}
+              accessibilityLabel="Open Accessibility Assistant Settings"
+            >
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor: androidPermissions.accessibilityServiceConnected
+                      ? palette.accentGreen
+                      : androidPermissions.accessibilityServiceGranted
+                        ? palette.primary
+                        : palette.warning,
+                  },
+                ]}
+              />
+              <Text style={[typography.micro, { color: palette.textSecondary }]}>
+                Accessibility:{' '}
+                {androidPermissions.accessibilityServiceConnected
+                  ? 'Connected'
+                  : androidPermissions.accessibilityServiceGranted
+                    ? 'Enabled'
+                    : 'Tap to Link'}
               </Text>
             </TouchableOpacity>
 
@@ -373,17 +445,7 @@ export const HomeDashboardScreen: React.FC = () => {
           <Card style={{ borderColor: palette.accentGreen, borderWidth: 1.5, gap: spacing.xs }}>
             <View style={styles.rowBetween}>
               <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                <Badge
-                  label={
-                    latestEligibleOpportunity.classification
-                      ? latestEligibleOpportunity.classification.replace(/_/g, ' ')
-                      : 'ELIGIBLE RIDE DETECTED'
-                  }
-                  tone="success"
-                />
-                {typeof latestEligibleOpportunity.score === 'number' ? (
-                  <Badge label={`SCORE ${latestEligibleOpportunity.score}/100`} tone="primary" />
-                ) : null}
+                <Badge label="ELIGIBLE RIDE DETECTED" tone="success" />
               </View>
               <Text style={[typography.h2, { color: palette.accentGreen }]}>
                 {formatInr(latestEligibleOpportunity.detectedFareInr)}
@@ -398,13 +460,6 @@ export const HomeDashboardScreen: React.FC = () => {
                 {latestEligibleOpportunity.dropInfo ?? 'Destination unavailable'}
               </Text>
             ) : null}
-            {latestEligibleOpportunity.recommendation ||
-            latestEligibleOpportunity.explanation?.recommendation ? (
-              <Text style={[typography.micro, { color: palette.textMuted }]}>
-                {latestEligibleOpportunity.recommendation ??
-                  latestEligibleOpportunity.explanation?.recommendation}
-              </Text>
-            ) : null}
             {latestEligibleOpportunity.packageName ? (
               <PrimaryButton
                 label={`Open ${latestEligibleOpportunity.platformName}`}
@@ -417,36 +472,7 @@ export const HomeDashboardScreen: React.FC = () => {
           </Card>
         ) : null}
 
-        {opportunityAnalytics && opportunityAnalytics.totalDetected > 0 ? (
-          <Card style={{ gap: spacing.sm }}>
-            <View style={styles.rowBetween}>
-              <Text style={[typography.h3, { color: palette.textPrimary }]}>Smart Opportunity Stats</Text>
-              <Badge label={`AVG ${opportunityAnalytics.averageScore}/100`} tone="primary" />
-            </View>
-            <View style={styles.metricsRow}>
-              <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
-                <Text style={[typography.micro, { color: palette.textMuted }]}>ELIGIBLE</Text>
-                <Text style={[typography.h3, { color: palette.accentGreen, marginTop: 2 }]}>
-                  {opportunityAnalytics.eligibleCount}
-                </Text>
-              </View>
-              <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
-                <Text style={[typography.micro, { color: palette.textMuted }]}>STRONG</Text>
-                <Text style={[typography.h3, { color: palette.primary, marginTop: 2 }]}>
-                  {opportunityAnalytics.strongMatches}
-                </Text>
-              </View>
-              <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
-                <Text style={[typography.micro, { color: palette.textMuted }]}>REJECTED</Text>
-                <Text style={[typography.h3, { color: palette.textSecondary, marginTop: 2 }]}>
-                  {opportunityAnalytics.rejectedCount}
-                </Text>
-              </View>
-            </View>
-          </Card>
-        ) : null}
-
-        {/* 4. Fare Filter Configuration Summary */}
+        {/* 4. Fare & Route Filter Summary */}
         <Card style={{ gap: spacing.sm }}>
           <View style={styles.rowBetween}>
             <View style={styles.cardTitleRow}>
@@ -454,9 +480,9 @@ export const HomeDashboardScreen: React.FC = () => {
                 <AppIcon name="filter" size={18} color={palette.primary} />
               </View>
               <View>
-                <Text style={[typography.h3, { color: palette.textPrimary }]}>Fare Filter Summary</Text>
+                <Text style={[typography.h3, { color: palette.textPrimary }]}>Fare & Route Filter</Text>
                 <Text style={[typography.micro, { color: palette.textMuted }]}>
-                  Threshold, comparison & alert timing
+                  Active matching rules
                 </Text>
               </View>
             </View>
@@ -470,97 +496,62 @@ export const HomeDashboardScreen: React.FC = () => {
 
           <View style={styles.metricsRow}>
             <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
-              <Text style={[typography.micro, { color: palette.textMuted }]}>FARE RULE</Text>
+              <Text style={[typography.micro, { color: palette.textMuted }]}>MIN FARE</Text>
               <Text style={[typography.h3, { color: palette.primary, marginTop: 2 }]}>
                 {opSymbol} {formatInr(preferences.minimumFareInr)}
               </Text>
             </View>
             <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
-              <Text style={[typography.micro, { color: palette.textMuted }]}>ALERT DELAY</Text>
+              <Text style={[typography.micro, { color: palette.textMuted }]}>DELAY</Text>
               <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 2 }]}>
-                {preferences.notificationDelaySeconds} sec
+                {preferences.notificationDelaySeconds}s
               </Text>
             </View>
           </View>
-        </Card>
-
-        {/* 5. Selected Location Summary */}
-        <Card style={{ gap: spacing.sm }}>
-          <View style={styles.rowBetween}>
-            <View style={styles.cardTitleRow}>
-              <View
-                style={[
-                  styles.iconBadge,
-                  {
-                    backgroundColor: preferences.locationFilterEnabled
-                      ? 'rgba(16, 185, 129, 0.14)'
-                      : palette.primaryLight,
-                  },
-                ]}
-              >
-                <AppIcon
-                  name="map-pin"
-                  size={18}
-                  color={preferences.locationFilterEnabled ? palette.accentGreen : palette.primary}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[typography.h3, { color: palette.textPrimary }]}>Ride Location Filter</Text>
-                <Text style={[typography.micro, { color: palette.textMuted }]}>
-                  {preferences.locationFilterEnabled ? 'Route filtering active' : 'Optional route filter'}
-                </Text>
-              </View>
-            </View>
-            <TouchableOpacity
-              onPress={() => navigation.navigate('FareFilter', { activationFlow: false })}
-              style={[styles.editChip, { borderColor: palette.border }]}
-            >
-              <Text style={[typography.micro, { color: palette.primary }]}>Configure</Text>
-            </TouchableOpacity>
-          </View>
 
           <View style={[styles.routeBox, { backgroundColor: palette.background, borderColor: palette.border }]}>
-            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+            <Text style={[typography.caption, { color: palette.textPrimary }]}>
               {routeSummaryText}
             </Text>
           </View>
         </Card>
 
-        {/* 6. Subscription Status Card */}
-        <Card style={{ gap: spacing.sm }}>
-          <View style={styles.rowBetween}>
-            <View style={styles.cardTitleRow}>
-              <View style={[styles.iconBadge, { backgroundColor: '#FEF3C7' }]}>
-                <AppIcon name="crown" size={18} color="#D97706" />
+        {/* 5. Subscription Status Card (hidden during Free Beta; code preserved for next release) */}
+        {!FREE_BETA_MODE ? (
+          <Card style={{ gap: spacing.sm }}>
+            <View style={styles.rowBetween}>
+              <View style={styles.cardTitleRow}>
+                <View style={[styles.iconBadge, { backgroundColor: '#FEF3C7' }]}>
+                  <AppIcon name="crown" size={18} color="#D97706" />
+                </View>
+                <View>
+                  <Text style={[typography.h3, { color: palette.textPrimary }]}>Subscription Status</Text>
+                  <Text style={[typography.micro, { color: palette.textMuted }]}>
+                    {subscription?.expiresAt
+                      ? `Valid until ${formatShortDate(subscription.expiresAt)}`
+                      : 'Monthly ₹199 • Yearly ₹1,999'}
+                  </Text>
+                </View>
               </View>
-              <View>
-                <Text style={[typography.h3, { color: palette.textPrimary }]}>Subscription Status</Text>
-                <Text style={[typography.micro, { color: palette.textMuted }]}>
-                  {subscription?.expiresAt
-                    ? `Valid until ${formatShortDate(subscription.expiresAt)}`
-                    : 'Monthly ₹199 • Yearly ₹1,999'}
-                </Text>
-              </View>
+              <Badge label={subBadge.label} tone={subBadge.tone} />
             </View>
-            <Badge label={subBadge.label} tone={subBadge.tone} />
-          </View>
 
-          {subscription && !subscription.hasAccess ? (
-            <InfoBanner
-              title="Subscription Required"
-              description="Activate your RideAssist subscription or redeem your 6-digit coupon code to continue."
-              tone="warning"
-            />
-          ) : null}
+            {subscription && !subscription.hasAccess ? (
+              <InfoBanner
+                title="Subscription Required"
+                description="Activate your RideAssist subscription or redeem your 6-digit coupon code to continue."
+                tone="warning"
+              />
+            ) : null}
 
-          <View style={styles.floatingBtnRow}>
-            <PrimaryButton
-              label={subscription?.hasAccess ? 'View Plans' : 'Activate Subscription'}
-              variant={subscription?.hasAccess ? 'outline' : 'success'}
-              icon="crown"
-              onPress={() => navigation.navigate('SubscriptionPlans')}
-              style={{ flex: 1, paddingVertical: 11 }}
-            />
+            <View style={styles.floatingBtnRow}>
+              <PrimaryButton
+                label={subscription?.hasAccess ? 'View Plans' : 'Activate Subscription'}
+                variant={subscription?.hasAccess ? 'outline' : 'success'}
+                icon="crown"
+                onPress={() => navigation.navigate('SubscriptionPlans')}
+                style={{ flex: 1, paddingVertical: 11 }}
+              />
             {subscription?.hasAccess ? null : (
               <PrimaryButton
                 label="Redeem Coupon"
@@ -572,6 +563,7 @@ export const HomeDashboardScreen: React.FC = () => {
             )}
           </View>
         </Card>
+        ) : null}
 
         {/* Quick Tools Row (Preserving full access to Platforms, Floating Overlay, Activity & Analytics) */}
         <View style={styles.toolsRow}>
@@ -649,6 +641,7 @@ const styles = StyleSheet.create({
   },
   nativeStrip: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     borderTopWidth: 1,
     paddingTop: spacing.sm,

@@ -9,7 +9,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Phase 2: ride detection accuracy, fare filtering and duplicate-alert regressions.
+ * Phase 2: ride detection accuracy, minimum-fare filtering and duplicate-alert regressions.
  *
  * IMPORTANT: every notification text below is SYNTHETIC. It is modelled on the general shape of Indian
  * ride-hailing driver notifications (fare, pickup ETA/distance, trip distance, locations) but was NOT captured
@@ -22,8 +22,6 @@ class RideAssistPhase2DetectionTests {
     private val ola = "com.olacabs.oladriver"
     private val rapido = "com.rapido.rider"
 
-    private val open = SmartFilterConfig(minimumFareInr = 100, maximumFareInr = 5000)
-
     @Before
     fun setUp() {
         RideDetectionEngine.resetForTests()
@@ -32,8 +30,11 @@ class RideAssistPhase2DetectionTests {
     private fun metrics(pkg: String, title: String?, body: String?) =
         RideAssistFareParser.parserForPackage(pkg).extractMetrics(title, body)
 
-    private fun evaluate(pkg: String, title: String?, body: String?, config: SmartFilterConfig = open) =
-        RideAssistOpportunityEngine.evaluateOpportunity(pkg, title, body, 1_000L, config)
+    /** Minimum-fare detection: parse a notification and compare the fare against the driver's minimum. */
+    private fun alerts(pkg: String, title: String?, body: String?, minFare: Int = 100, method: String = "gte"): Boolean {
+        val fare = RideAssistFareParser.parseNotification(pkg, title, body, 1_000L).detectedFareInr ?: return false
+        return RideAssistFareParser.isEligible(fare, minFare, method)
+    }
 
     // ---------- platform-specific parsers ----------
 
@@ -47,16 +48,13 @@ class RideAssistPhase2DetectionTests {
 
     @Test
     fun uber_pickupDistanceListedFirstIsNotMistakenForTripDistance() {
-        // Old parser took the FIRST km mention (the 1.2 km pickup) as the trip distance -> wildly wrong fare/km.
+        // Old parser took the FIRST km mention (the 1.2 km pickup) as the trip distance.
         val m = metrics(uber, "New trip request", "₹286 • 4 min (1.2 km) away • 9.8 km trip")
         assertEquals(9.8, m.tripDistanceKm!!, 0.001)
         assertEquals(1.2, m.pickupDistanceKm!!, 0.001)
         assertEquals(4, m.pickupEtaMin)
-        val e = evaluate(uber, "New trip request", "₹286 • 4 min (1.2 km) away • 9.8 km trip")
-        assertEquals(286.0, e.detectedFareInr!!, 0.001)
-        assertEquals(9.8, e.distanceKm!!, 0.001)
-        assertEquals(29.18, e.farePerKmInr!!, 0.01)
-        assertEquals(1.2, e.pickupDistanceKm!!, 0.001)
+        val fare = RideAssistFareParser.extractFareInr("New trip request", "₹286 • 4 min (1.2 km) away • 9.8 km trip")
+        assertEquals(286.0, fare!!, 0.001)
     }
 
     @Test
@@ -122,8 +120,7 @@ class RideAssistPhase2DetectionTests {
             "Weekly earnings" to "You earned ₹4,320 this week. Keep it up!",
         )
         for ((title, body) in samples) {
-            val e = evaluate(uber, title, body)
-            assertFalse("should not alert: $title / $body", e.shouldAlertDriver)
+            assertFalse("should not alert: $title / $body", alerts(uber, title, body))
         }
     }
 
@@ -147,77 +144,37 @@ class RideAssistPhase2DetectionTests {
 
     @Test
     fun missingFare_isIncompleteAndNotAlerted() {
-        val e = evaluate(rapido, "New Order", "Pickup distance: 0.9 km | Drop distance: 6.4 km")
-        assertNull(e.detectedFareInr)
-        assertFalse(e.shouldAlertDriver)
-        assertFalse(e.isEligible)
+        val parsed = RideAssistFareParser.parseNotification(rapido, "New Order", "Pickup distance: 0.9 km | Drop distance: 6.4 km", 1_000L)
+        assertNull(parsed.detectedFareInr)
+        assertFalse(alerts(rapido, "New Order", "Pickup distance: 0.9 km | Drop distance: 6.4 km"))
     }
 
     @Test
     fun emptyAndNullTextAreHandledSafely() {
-        val e1 = evaluate(ola, null, null)
-        val e2 = evaluate(ola, "", "   ")
-        assertFalse(e1.shouldAlertDriver)
-        assertFalse(e2.shouldAlertDriver)
+        assertFalse(alerts(ola, null, null))
+        assertFalse(alerts(ola, "", "   "))
         val m = metrics(ola, null, null)
         assertNull(m.tripDistanceKm)
         assertNull(m.pickupDistanceKm)
     }
 
-    // ---------- driver fare filtering ----------
+    // ---------- driver minimum-fare filtering ----------
 
     @Test
     fun minimumFare_belowIsRejectedAboveIsAlerted() {
-        val cfg = open.copy(minimumFareInr = 200)
-        assertFalse(evaluate(uber, "New trip request", "₹180 • 6.0 km trip", cfg).shouldAlertDriver)
-        assertTrue(evaluate(uber, "New trip request", "₹220 • 6.0 km trip", cfg).shouldAlertDriver)
+        assertFalse(alerts(uber, "New trip request", "₹180 • 6.0 km trip", minFare = 200))
+        assertTrue(alerts(uber, "New trip request", "₹220 • 6.0 km trip", minFare = 200))
         // Boundary: "gte" accepts exactly the minimum.
-        assertTrue(evaluate(uber, "New trip request", "₹200 • 6.0 km trip", cfg).shouldAlertDriver)
-    }
-
-    @Test
-    fun farePerKm_usesTripLegNotPickupLeg() {
-        // ₹150 / 10 km = ₹15/km -> below a ₹18/km floor. The old first-match parser computed ₹150 / 1 km = ₹150/km.
-        val cfg = open.copy(minimumFarePerKmInr = 18.0)
-        val e = evaluate(uber, "New trip request", "₹150 • 3 min (1.0 km) away • 10.0 km trip", cfg)
-        assertEquals(15.0, e.farePerKmInr!!, 0.01)
-        assertFalse(e.shouldAlertDriver)
-        assertEquals(OpportunityClassification.REJECTED, e.classification)
-
-        val ok = evaluate(uber, "New trip request", "₹200 • 3 min (1.0 km) away • 10.0 km trip", cfg)
-        assertTrue(ok.shouldAlertDriver)
-    }
-
-    @Test
-    fun maxPickupDistance_rejectsFarPickupsAndHoldsUnknownOnes() {
-        val cfg = open.copy(maxPickupDistanceKm = 2.0)
-        val far = evaluate(rapido, "New Order", "Pickup distance: 3.5 km | Drop distance: 6.4 km | Earn ₹120", cfg)
-        assertFalse(far.shouldAlertDriver)
-        assertEquals(OpportunityClassification.REJECTED, far.classification)
-
-        val near = evaluate(rapido, "New Order", "Pickup distance: 1.1 km | Drop distance: 6.4 km | Earn ₹120", cfg)
-        assertTrue(near.shouldAlertDriver)
-
-        val unknown = evaluate(rapido, "New Order", "Drop distance: 6.4 km | Earn ₹120", cfg)
-        assertFalse("pickup distance not shown -> do not alert while the limit is set", unknown.shouldAlertDriver)
-        assertTrue(unknown.explanation.missingFields.isNotEmpty())
-    }
-
-    @Test
-    fun maxTripDistance_rejectsLongTrips() {
-        val cfg = open.copy(maxDistanceKm = 15.0)
-        assertFalse(evaluate(ola, "Booking request", "Trip distance 22 km • Fare ₹520", cfg).shouldAlertDriver)
-        assertTrue(evaluate(ola, "Booking request", "Trip distance 12 km • Fare ₹320", cfg).shouldAlertDriver)
+        assertTrue(alerts(uber, "New trip request", "₹200 • 6.0 km trip", minFare = 200))
     }
 
     @Test
     fun rejectedOffer_neverProducesAnAlertableRequest() {
-        val cfg = open.copy(minimumFareInr = 400)
         val res = RideDetectionEngine.processCandidate(
             packageName = uber, title = "New trip request", body = "₹220 • 6.0 km trip",
-            source = DetectionSource.NOTIFICATION, sourceKey = "n:1", postTimeMs = 1_000L, nowMs = 1_000L, config = cfg
+            source = DetectionSource.NOTIFICATION, sourceKey = "n:1", postTimeMs = 1_000L, nowMs = 1_000L, minimumFareInr = 400
         )
-        // The listener alerts only when evaluated.shouldAlertDriver; the tracked request must not be eligible.
+        // The listener alerts only when the request is eligible; the tracked request must not be eligible.
         assertFalse(res.request?.isEligible ?: false)
     }
 
@@ -227,7 +184,7 @@ class RideAssistPhase2DetectionTests {
     fun sameRideSeenByNotificationThenAccessibility_alertsOnce() {
         val first = RideDetectionEngine.processCandidate(
             packageName = uber, title = "New trip request", body = "₹286 • 4 min (1.2 km) away • 9.8 km trip",
-            source = DetectionSource.NOTIFICATION, sourceKey = "n:uber:1", postTimeMs = 1_000L, nowMs = 1_000L, config = open
+            source = DetectionSource.NOTIFICATION, sourceKey = "n:uber:1", postTimeMs = 1_000L, nowMs = 1_000L, minimumFareInr = 100
         )
         assertTrue(first.accepted)
         assertFalse(first.duplicate || first.alreadyAlerted)
@@ -235,7 +192,7 @@ class RideAssistPhase2DetectionTests {
         val second = RideDetectionEngine.processCandidate(
             packageName = uber, title = null, body = "₹286 • 1.2 km away • 9.8 km trip • Accept",
             source = DetectionSource.ACCESSIBILITY_WINDOW, sourceKey = "a11y:$uber", postTimeMs = 3_000L, nowMs = 3_000L,
-            config = open, hasAcceptAction = true, acceptActionLabel = "Accept",
+            minimumFareInr = 100, hasAcceptAction = true, acceptActionLabel = "Accept",
             screenType = ScreenInspectionType.STANDARD_ACCESSIBLE
         )
         assertTrue("second source must not alert again", second.duplicate || second.alreadyAlerted)
@@ -246,7 +203,7 @@ class RideAssistPhase2DetectionTests {
         val args = { t: Long ->
             RideDetectionEngine.processCandidate(
                 packageName = ola, title = "Booking request", body = "Trip distance 12 km • Fare ₹320",
-                source = DetectionSource.NOTIFICATION, sourceKey = "n:ola:7", postTimeMs = 1_000L, nowMs = t, config = open
+                source = DetectionSource.NOTIFICATION, sourceKey = "n:ola:7", postTimeMs = 1_000L, nowMs = t, minimumFareInr = 100
             )
         }
         assertFalse(args(1_000L).duplicate)
@@ -257,11 +214,11 @@ class RideAssistPhase2DetectionTests {
     fun differentRidesWithDifferentFares_bothAlert() {
         val a = RideDetectionEngine.processCandidate(
             packageName = rapido, title = "New Order", body = "Pickup distance: 0.9 km | Drop distance: 6.4 km | Earn ₹92",
-            source = DetectionSource.NOTIFICATION, sourceKey = "n:r:1", postTimeMs = 1_000L, nowMs = 1_000L, config = open.copy(minimumFareInr = 50)
+            source = DetectionSource.NOTIFICATION, sourceKey = "n:r:1", postTimeMs = 1_000L, nowMs = 1_000L, minimumFareInr = 50
         )
         val b = RideDetectionEngine.processCandidate(
             packageName = rapido, title = "New Order", body = "Pickup distance: 0.4 km | Drop distance: 3.1 km | Earn ₹61",
-            source = DetectionSource.NOTIFICATION, sourceKey = "n:r:2", postTimeMs = 50_000L, nowMs = 50_000L, config = open.copy(minimumFareInr = 50)
+            source = DetectionSource.NOTIFICATION, sourceKey = "n:r:2", postTimeMs = 50_000L, nowMs = 50_000L, minimumFareInr = 50
         )
         assertFalse(a.duplicate || a.alreadyAlerted)
         assertFalse(b.duplicate || b.alreadyAlerted)
@@ -336,8 +293,7 @@ class RideAssistPhase2DetectionTests {
         assertEquals(140.0, RideAssistFareParser.extractFareInr("New Order", "₹120 + ₹20 • 5.1 km")!!, 0.001)
         assertEquals(1270.5, RideAssistFareParser.extractFareInr("Ride request", "Rs 1,250.50 + Rs 20 extra")!!, 0.001)
         // The sum, not the base, is what the minimum-fare filter compares
-        val cfg = open.copy(minimumFareInr = 130)
-        assertTrue(evaluate(rapido, "New Order", "₹120 + ₹20 • 5.1 km", cfg).shouldAlertDriver)
+        assertTrue(alerts(rapido, "New Order", "₹120 + ₹20 • 5.1 km", minFare = 130))
         // Ranges still use the lower bound
         assertEquals(210.0, RideAssistFareParser.extractFareInr("Trip", "₹210 - ₹260")!!, 0.001)
     }
@@ -352,7 +308,7 @@ class RideAssistPhase2DetectionTests {
             "En route" to "Navigating to drop • ₹310 • 9.2 km",
         )
         for ((title, body) in inTrip) {
-            assertFalse("in-trip text must not alert: $title", evaluate(uber, title, body).shouldAlertDriver)
+            assertFalse("in-trip text must not alert: $title", alerts(uber, title, body))
             assertNull(RideAssistFareParser.extractFareInr(title, body))
         }
     }
@@ -362,7 +318,7 @@ class RideAssistPhase2DetectionTests {
         // Back-to-back offer shown during a trip: request wording wins over trip-state wording.
         val body = "En route to drop • New trip request ₹240 • 1.0 km away • 7.5 km trip • Accept"
         assertEquals(240.0, RideAssistFareParser.extractFareInr("Uber", body)!!, 0.001)
-        assertTrue(evaluate(uber, "Uber", body).shouldAlertDriver)
+        assertTrue(alerts(uber, "Uber", body))
     }
 
     @Test

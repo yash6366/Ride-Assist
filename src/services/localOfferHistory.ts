@@ -15,15 +15,9 @@ export interface LocalOfferEntry {
   platformName: string;
   fareInr: number;
   receivedAt: string;
-  matchDecision?: string;
-  decisionReason?: string;
-  rideCategory?: string;
   pickupInfo?: string;
   dropInfo?: string;
-  pickupDistanceKm?: number;
   tripDistanceKm?: number;
-  farePerKmInr?: number;
-  estimatedEarningsPerHourInr?: number;
 }
 
 const keyFor = (userId: string) => `${KEY_PREFIX}${userId}`;
@@ -53,15 +47,9 @@ export function toLocalOfferEntry(event: RideOpportunityEvent): LocalOfferEntry 
     platformName: event.platformName,
     fareInr: event.detectedFareInr,
     receivedAt: event.receivedAt,
-    matchDecision: event.matchDecision,
-    decisionReason: event.decisionReason,
-    rideCategory: event.rideCategory,
     pickupInfo: event.pickupInfo ?? undefined,
     dropInfo: event.dropInfo ?? undefined,
-    pickupDistanceKm: event.pickupDistanceKm,
     tripDistanceKm: event.estimatedDistanceKm ?? undefined,
-    farePerKmInr: event.farePerKmInr ?? undefined,
-    estimatedEarningsPerHourInr: event.estimatedEarningsPerHourInr,
   };
 }
 

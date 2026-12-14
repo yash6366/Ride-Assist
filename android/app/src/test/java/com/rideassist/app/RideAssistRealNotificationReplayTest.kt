@@ -68,14 +68,16 @@ class RideAssistRealNotificationReplayTest {
     fun realCapturedNotifications_matchWhatTheRideAppShowed() {
         val samples = loadSamples()
         println("Real notification replay: ${samples.size} captured samples")
-        val open = SmartFilterConfig(minimumFareInr = 0, maximumFareInr = null)
         val failures = mutableListOf<String>()
         var asserted = 0
         for (s in samples) {
             val parser = RideAssistFareParser.parserForPackage(s.pkg)
             val fare = parser.extractFareInr(s.title, s.body)
             val m = parser.extractMetrics(s.title, s.body)
-            val alerts = RideAssistOpportunityEngine.evaluateOpportunity(s.pkg, s.title, s.body, 0L, open).shouldAlertDriver
+            // Minimum-fare detection: a captured notification "alerts" when a valid ride fare is parsed and
+            // passes the lowest valid minimum (₹1). Non-offers parse to a null fare and never alert.
+            val parsedAlert = RideAssistFareParser.parseNotification(s.pkg, s.title, s.body, 0L).detectedFareInr
+            val alerts = parsedAlert != null && RideAssistFareParser.isEligible(parsedAlert, 1, "gte")
             val where = "${s.file}:${s.line} [${s.pkg}] \"${s.title}\""
             println("  $where -> fare=$fare pickupKm=${m.pickupDistanceKm} tripKm=${m.tripDistanceKm} alert=$alerts")
             fun cmp(label: String, expected: String, actual: Double?) {

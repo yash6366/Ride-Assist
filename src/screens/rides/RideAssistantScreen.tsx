@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import {
@@ -131,8 +131,8 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
     <ScreenContainer>
       <ScreenHeader
         title="Ride Assistant"
-        subtitle="Permission-first companion filtering & manual handoff"
-        onBack={() => navigation.goBack()}
+        subtitle="Permissions & auto-accept controls"
+        onBack={navigation.canGoBack() ? () => navigation.goBack() : undefined}
       />
 
       {toggleError ? <InfoBanner title="Assistant Error" description={toggleError} tone="warning" /> : null}
@@ -144,14 +144,28 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
           onPress={handleToggle}
           minimumFareInr={preferences.minimumFareInr}
         />
-        <Text style={[typography.caption, { color: palette.textSecondary, textAlign: 'center' }]}>
-          RideAssist reads only permitted notifications and never simulates taps or auto-accepts
-          rides.
-        </Text>
       </Card>
 
       <Card style={{ gap: spacing.md }}>
-        <Text style={[typography.h3, { color: palette.textPrimary }]}>Android Permissions</Text>
+        <View style={styles.rowBetween}>
+          <Text style={[typography.h3, { color: palette.textPrimary }]}>Android Permissions</Text>
+          <Badge
+            label={`${
+              [
+                androidPermissions.notificationListenerGranted,
+                androidPermissions.overlayPermissionGranted,
+                androidPermissions.accessibilityServiceGranted,
+              ].filter(Boolean).length
+            }/3 READY`}
+            tone={
+              androidPermissions.notificationListenerGranted &&
+              androidPermissions.overlayPermissionGranted &&
+              androidPermissions.accessibilityServiceGranted
+                ? 'success'
+                : 'primary'
+            }
+          />
+        </View>
 
         <View style={styles.permRow}>
           <View style={{ flex: 1 }}>
@@ -159,25 +173,76 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
               Notification Listener Access
             </Text>
             <Text style={[typography.caption, { color: palette.textMuted }]}>
-              Required to evaluate incoming ride notifications
+              Enables RideNotificationListenerService to detect incoming ride alerts
             </Text>
           </View>
           <Badge
-            label={androidPermissions.notificationListenerGranted ? 'GRANTED' : 'REQUIRED'}
-            tone={androidPermissions.notificationListenerGranted ? 'success' : 'warning'}
+            label={
+              androidPermissions.notificationListenerConnected
+                ? 'CONNECTED'
+                : androidPermissions.notificationListenerGranted
+                  ? 'GRANTED'
+                  : 'REQUIRED'
+            }
+            tone={
+              androidPermissions.notificationListenerConnected || androidPermissions.notificationListenerGranted
+                ? 'success'
+                : 'warning'
+            }
           />
         </View>
-        {!androidPermissions.notificationListenerGranted ? (
+        <PrimaryButton
+          label={
+            androidPermissions.notificationListenerGranted
+              ? 'Open Notification Listener Settings'
+              : 'Enable Notification Listener Access'
+          }
+          variant={androidPermissions.notificationListenerGranted ? 'outline' : 'primary'}
+          icon="bell"
+          onPress={async () => {
+            await RideAssistNative.openNotificationListenerSettings();
+            await refreshPermissions();
+          }}
+        />
+        {androidPermissions.notificationListenerGranted && !androidPermissions.notificationListenerConnected ? (
           <PrimaryButton
-            label="Grant Notification Access"
+            label="Reconnect Notification Listener"
             variant="outline"
             icon="bell"
             onPress={async () => {
-              await RideAssistNative.openNotificationListenerSettings();
+              await RideAssistNative.requestNotificationListenerRebind();
               await refreshPermissions();
             }}
           />
         ) : null}
+
+        <View style={[styles.permRow, { borderTopWidth: 1, borderTopColor: palette.divider, paddingTop: spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+              Display Over Other Apps
+            </Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Enables the floating bubble (RideAssistForegroundService)
+            </Text>
+          </View>
+          <Badge
+            label={androidPermissions.overlayPermissionGranted ? 'GRANTED' : 'REQUIRED'}
+            tone={androidPermissions.overlayPermissionGranted ? 'success' : 'warning'}
+          />
+        </View>
+        <PrimaryButton
+          label={
+            androidPermissions.overlayPermissionGranted
+              ? 'Open Display Over Apps Settings'
+              : 'Enable Display Over Other Apps'
+          }
+          variant={androidPermissions.overlayPermissionGranted ? 'outline' : 'primary'}
+          icon="smartphone"
+          onPress={async () => {
+            await RideAssistNative.requestOverlayPermission();
+            await refreshPermissions();
+          }}
+        />
 
         <View style={[styles.permRow, { borderTopWidth: 1, borderTopColor: palette.divider, paddingTop: spacing.md }]}>
           <View style={{ flex: 1 }}>
@@ -204,6 +269,94 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
           />
         ) : null}
 
+        <View style={[styles.permRow, { borderTopWidth: 1, borderTopColor: palette.divider, paddingTop: spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+              Accessibility Assistant
+            </Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              {androidPermissions.accessibilityServiceConnected
+                ? 'Linked & reading enabled ride apps (Uber, Ola, Rapido, Namma Yatri).'
+                : androidPermissions.accessibilityServiceGranted
+                  ? 'Enabled in Android Settings — waiting for service bind.'
+                  : 'Links RideAssistAccessibilityService & enables screen inspection.'}
+            </Text>
+          </View>
+          <Badge
+            label={
+              androidPermissions.accessibilityServiceConnected
+                ? 'CONNECTED'
+                : androidPermissions.accessibilityServiceGranted
+                  ? 'ENABLED'
+                  : 'NOT LINKED'
+            }
+            tone={
+              androidPermissions.accessibilityServiceConnected
+                ? 'success'
+                : androidPermissions.accessibilityServiceGranted
+                  ? 'primary'
+                  : 'warning'
+            }
+          />
+        </View>
+        <PrimaryButton
+          label={
+            androidPermissions.accessibilityServiceGranted
+              ? 'Open Accessibility Settings'
+              : 'Enable Accessibility Assistant'
+          }
+          variant={androidPermissions.accessibilityServiceGranted ? 'outline' : 'primary'}
+          icon="shield"
+          onPress={async () => {
+            await RideAssistNative.setAccessibilityConsentAccepted(true);
+            await RideAssistNative.openAccessibilitySettings();
+            await refreshPermissions();
+          }}
+        />
+        {!androidPermissions.accessibilityServiceGranted ? (
+          <Text style={[typography.micro, { color: palette.textMuted }]}>
+            Sideloaded APK on Android 13+? If Accessibility is greyed out, open Phone Settings → Apps → RideAssist → ⋮ menu → Allow restricted settings.
+          </Text>
+        ) : null}
+
+        <View style={[styles.permRow, { borderTopWidth: 1, borderTopColor: palette.divider, paddingTop: spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+              Auto-Accept Tap Override
+            </Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Sets accessibilityConsentAccepted + autoAcceptAuthorized for automatic Accept taps
+            </Text>
+          </View>
+          <Switch
+            value={Boolean(androidPermissions.autoAcceptAuthorized)}
+            onValueChange={async (val) => {
+              if (val) {
+                await RideAssistNative.setAccessibilityConsentAccepted(true);
+              }
+              await RideAssistNative.setAutoAcceptAuthorized(val);
+              await refreshPermissions();
+            }}
+            trackColor={{ false: palette.border, true: palette.primary }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+        {!androidPermissions.autoAcceptAuthorized || !androidPermissions.accessibilityConsentAccepted ? (
+          <PrimaryButton
+            label="Enable Auto-Accept Tap Override"
+            variant="outline"
+            icon="check-circle"
+            onPress={async () => {
+              await RideAssistNative.setAccessibilityConsentAccepted(true);
+              await RideAssistNative.setAutoAcceptAuthorized(true);
+              if (!androidPermissions.accessibilityServiceGranted) {
+                await RideAssistNative.openAccessibilitySettings();
+              }
+              await refreshPermissions();
+            }}
+          />
+        ) : null}
+
         <PrimaryButton
           label="Configure Floating Overlay"
           variant="navy"
@@ -218,9 +371,17 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
           <Badge label={`MIN ${formatInr(preferences.minimumFareInr)}`} tone="primary" />
         </View>
 
-        <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-          {['uber', 'rapido', 'namma_yatri'].map((slug) => {
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+          {['uber', 'ola', 'rapido', 'namma_yatri'].map((slug) => {
             const active = testSlug === slug;
+            const label =
+              slug === 'uber'
+                ? 'Uber'
+                : slug === 'ola'
+                  ? 'Ola'
+                  : slug === 'rapido'
+                    ? 'Rapido'
+                    : 'Namma Yatri';
             return (
               <TouchableOpacity
                 key={slug}
@@ -234,7 +395,7 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
                 ]}
               >
                 <Text style={[typography.caption, { color: active ? '#FFFFFF' : palette.textPrimary }]}>
-                  {slug === 'uber' ? 'Uber' : slug === 'rapido' ? 'Rapido' : 'Namma Yatri'}
+                  {label}
                 </Text>
               </TouchableOpacity>
             );

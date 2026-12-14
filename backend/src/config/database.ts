@@ -164,6 +164,7 @@ export const EXPECTED_IN_MEMORY_MIGRATIONS = [
   '026_audit_hardening_indexes.sql',
   '028_phase2_detection_and_abuse_hardening.sql',
   '029_smart_match_and_authorized_acceptance.sql',
+  '030_remove_smart_opportunity_scoring.sql',
 ] as const;
 
 export const EXPECTED_POSTGRES_MIGRATIONS = [
@@ -196,6 +197,7 @@ export const EXPECTED_POSTGRES_MIGRATIONS = [
   '027_rls_audit_hardening.sql',
   '028_phase2_detection_and_abuse_hardening.sql',
   '029_smart_match_and_authorized_acceptance.sql',
+  '030_remove_smart_opportunity_scoring.sql',
 ] as const;
 
 export async function runMigrations(): Promise<string[]> {

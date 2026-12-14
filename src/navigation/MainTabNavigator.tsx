@@ -5,8 +5,10 @@ import { MainTabParamList } from './types';
 import { useTheme } from '../context/ThemeContext';
 import { AppIcon } from '../components/AppIcon';
 import { HomeDashboardScreen } from '../screens/dashboard/HomeDashboardScreen';
+import { RideAssistantScreen } from '../screens/rides/RideAssistantScreen';
 import { SubscriptionPlansScreen } from '../screens/subscriptions/SubscriptionPlansScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
+import { FREE_BETA_MODE } from '../constants/config';
 
 const Tab = createBottomTabNavigator<MainTabParamList>();
 
@@ -40,14 +42,25 @@ export const MainTabNavigator: React.FC = () => {
           tabBarIcon: ({ color, size }) => <AppIcon name="home" size={size - 1} color={color} />,
         }}
       />
-      <Tab.Screen
-        name="SubscriptionTab"
-        component={SubscriptionPlansScreen}
-        options={{
-          title: 'Subscription',
-          tabBarIcon: ({ color, size }) => <AppIcon name="crown" size={size - 1} color={color} />,
-        }}
-      />
+      {FREE_BETA_MODE ? (
+        <Tab.Screen
+          name="AssistantTab"
+          component={RideAssistantScreen as React.ComponentType<object>}
+          options={{
+            title: 'Assistant',
+            tabBarIcon: ({ color, size }) => <AppIcon name="shield" size={size - 1} color={color} />,
+          }}
+        />
+      ) : (
+        <Tab.Screen
+          name="SubscriptionTab"
+          component={SubscriptionPlansScreen}
+          options={{
+            title: 'Subscription',
+            tabBarIcon: ({ color, size }) => <AppIcon name="crown" size={size - 1} color={color} />,
+          }}
+        />
+      )}
       <Tab.Screen
         name="ProfileTab"
         component={ProfileScreen}
