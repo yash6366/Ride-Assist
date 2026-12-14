@@ -94,6 +94,12 @@ export function hasAuthToken(): boolean {
   return Boolean(cachedAccessToken);
 }
 
+export async function ensureValidAccessToken(): Promise<boolean> {
+  if (cachedAccessToken) return true;
+  if (!cachedRefreshToken) return false;
+  return refreshAccessTokenSingleFlight();
+}
+
 async function refreshAccessTokenSingleFlight(): Promise<boolean> {
   if (!cachedRefreshToken) return false;
   if (inFlightRefresh) {
@@ -179,6 +185,10 @@ async function request<T>(
     const refreshed = await refreshAccessTokenSingleFlight();
     if (refreshed) {
       return request<T>(path, options, true);
+    }
+    if (!cachedRefreshToken) {
+      await setAuthTokens(null, null);
+      sessionExpiredListener?.();
     }
   }
 

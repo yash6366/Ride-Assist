@@ -5,6 +5,7 @@ import { bufferOffer, FlushResult, flushBufferedOffers, isRetryableIngestError }
 import { FREE_BETA_MODE, UI_PREF_KEYS } from '../constants/config';
 import {
   ApiError,
+  ensureValidAccessToken,
   hasAuthToken,
   initializeApiClient,
   rideAssistApi,
@@ -492,49 +493,46 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       if (hasSession) {
         const cached = await loadCachedSessionSnapshot();
-        if (cached) {
-          // Open immediately from cached session and refresh from backend in the background
-          set({
-            isAuthenticated: true,
-            user: cached.user,
-            subscription: cached.subscription,
-            preferences: cached.preferences ?? get().preferences,
-          });
-          void get()
-            .refreshAll()
-            .then(() => {
-              if (!hasAuthToken()) {
-                get().resetSessionLocally();
-              }
-            })
-            .catch(() => undefined);
-        } else {
-          // No cached snapshot yet: validate session against authoritative backend
-          try {
-            await get().refreshAll();
-            if (get().user && hasAuthToken()) {
-              set({ isAuthenticated: true });
-            } else if (!hasAuthToken()) {
-              await setAuthTokens(null, null);
-              await clearUserCachedStorage();
-              await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
-              get().resetSessionLocally();
-            } else {
-              set({ isAuthenticated: false, user: null });
-            }
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 401) {
-              await setAuthTokens(null, null);
-              await clearUserCachedStorage();
-              await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
-              get().resetSessionLocally();
-            } else {
-              set({
-                isAuthenticated: false,
-                user: null,
-                dataError: err instanceof Error ? err.message : 'Unable to reach server on startup.',
-              });
-            }
+        try {
+          await get().refreshAll();
+          if (get().user && hasAuthToken()) {
+            set({ isAuthenticated: true });
+          } else if (!hasAuthToken()) {
+            await setAuthTokens(null, null);
+            await clearUserCachedStorage();
+            await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
+            get().resetSessionLocally();
+          } else if (cached) {
+            // Backend temporarily unreachable (network/timeout): restore cached snapshot for offline resilience
+            set({
+              isAuthenticated: true,
+              user: cached.user,
+              subscription: cached.subscription,
+              preferences: cached.preferences ?? get().preferences,
+            });
+          } else {
+            set({ isAuthenticated: false, user: null });
+          }
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            await setAuthTokens(null, null);
+            await clearUserCachedStorage();
+            await pushNativeSync(null, DEFAULT_PREFERENCES, DEFAULT_PLATFORMS, null);
+            get().resetSessionLocally();
+          } else if (cached && hasAuthToken()) {
+            set({
+              isAuthenticated: true,
+              user: cached.user,
+              subscription: cached.subscription,
+              preferences: cached.preferences ?? get().preferences,
+              dataError: err instanceof Error ? err.message : 'Unable to reach server on startup.',
+            });
+          } else {
+            set({
+              isAuthenticated: false,
+              user: null,
+              dataError: err instanceof Error ? err.message : 'Unable to reach server on startup.',
+            });
           }
         }
       } else {
@@ -712,6 +710,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   refreshAll: async () => {
+    await ensureValidAccessToken();
     if (!hasAuthToken()) {
       set({ isAuthenticated: false, user: null, subscription: null });
       return;

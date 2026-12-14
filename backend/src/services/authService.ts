@@ -1099,8 +1099,21 @@ export async function upsertDriverProfile(userId: string, input: DriverProfileIn
     }
 
     if (input.preferredPlatformSlugs) {
-      // Allow initial platform selection during first-time profile setup; require active subscription thereafter
-      if (wasProfileCompleted) {
+      const requestedSlugs = Array.from(new Set(input.preferredPlatformSlugs)).sort();
+      const currentPrefsRes = await client.query<{ slug: string }>(
+        `SELECT sp.slug
+         FROM user_platform_preferences upp
+         JOIN supported_platforms sp ON sp.id = upp.platform_id
+         WHERE upp.user_id = $1 AND upp.is_enabled = TRUE`,
+        [userId]
+      );
+      const currentSlugs = currentPrefsRes.rows.map((r) => r.slug).sort();
+      const platformsChanged =
+        requestedSlugs.length !== currentSlugs.length ||
+        requestedSlugs.some((slug, idx) => slug !== currentSlugs[idx]);
+
+      // Allow initial platform selection during first-time profile setup; require active subscription only if platforms actually change thereafter
+      if (wasProfileCompleted && platformsChanged) {
         const currentSub = await getSubscriptionSummary(client, userId);
         if (!currentSub.hasAccess) {
           throw new AppError(
@@ -1110,34 +1123,36 @@ export async function upsertDriverProfile(userId: string, input: DriverProfileIn
           );
         }
       }
-      const platforms = await client.query<{ id: string; slug: string }>(
-        'SELECT id, slug FROM supported_platforms WHERE is_active = TRUE'
-      );
-      for (const p of platforms.rows) {
-        const enabled = input.preferredPlatformSlugs.includes(p.slug);
-        const pref = await client.query<{ id: string; notification_permission_granted: boolean }>(
-          'SELECT id, notification_permission_granted FROM user_platform_preferences WHERE user_id = $1 AND platform_id = $2 LIMIT 1',
-          [userId, p.id]
+      if (!wasProfileCompleted || platformsChanged) {
+        const platforms = await client.query<{ id: string; slug: string }>(
+          'SELECT id, slug FROM supported_platforms WHERE is_active = TRUE'
         );
-        const nextStatus = !enabled
-          ? 'disabled'
-          : pref.rows[0]?.notification_permission_granted
-            ? 'notification_ready'
-            : 'not_connected';
+        for (const p of platforms.rows) {
+          const enabled = requestedSlugs.includes(p.slug);
+          const pref = await client.query<{ id: string; notification_permission_granted: boolean }>(
+            'SELECT id, notification_permission_granted FROM user_platform_preferences WHERE user_id = $1 AND platform_id = $2 LIMIT 1',
+            [userId, p.id]
+          );
+          const nextStatus = !enabled
+            ? 'disabled'
+            : pref.rows[0]?.notification_permission_granted
+              ? 'notification_ready'
+              : 'not_connected';
 
-        if (pref.rows.length === 0) {
-          await client.query(
-            `INSERT INTO user_platform_preferences (user_id, platform_id, is_enabled, connection_status)
-             VALUES ($1, $2, $3, $4)`,
-            [userId, p.id, enabled, nextStatus]
-          );
-        } else {
-          await client.query(
-            `UPDATE user_platform_preferences
-             SET is_enabled = $1, connection_status = $2, updated_at = NOW()
-             WHERE id = $3`,
-            [enabled, nextStatus, pref.rows[0].id]
-          );
+          if (pref.rows.length === 0) {
+            await client.query(
+              `INSERT INTO user_platform_preferences (user_id, platform_id, is_enabled, connection_status)
+               VALUES ($1, $2, $3, $4)`,
+              [userId, p.id, enabled, nextStatus]
+            );
+          } else {
+            await client.query(
+              `UPDATE user_platform_preferences
+               SET is_enabled = $1, connection_status = $2, updated_at = NOW()
+               WHERE id = $3`,
+              [enabled, nextStatus, pref.rows[0].id]
+            );
+          }
         }
       }
     }

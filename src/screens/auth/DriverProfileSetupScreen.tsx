@@ -53,12 +53,18 @@ export const DriverProfileSetupScreen: React.FC<Props> = ({ navigation, route })
     setLoading(true);
     setError(null);
     try {
+      const initialSlugs = platforms.filter((p) => p.isEnabled).map((p) => p.slug).sort();
+      const nextSlugs = [...selectedSlugs].sort();
+      const platformsChanged =
+        initialSlugs.length !== nextSlugs.length ||
+        initialSlugs.some((slug, idx) => slug !== nextSlugs[idx]);
+
       await rideAssistApi.updateProfile({
         fullName: fullName.trim(),
         city: city.trim(),
         vehicleType,
         vehicleNumber: vehicleNumber.trim() || null,
-        preferredPlatformSlugs: selectedSlugs,
+        ...(!isEditing || platformsChanged ? { preferredPlatformSlugs: selectedSlugs } : {}),
       });
       await refreshAll();
       if (isEditing) {
